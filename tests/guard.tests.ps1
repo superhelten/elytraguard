@@ -24,6 +24,10 @@ $marker = Join-Path $work 'second-game-exited.txt'
 $baseline = Join-Path $work 'elytra-baseline.json'
 # The baseline's seal goes to HKCU here, since HKLM needs admin rights.
 $stateKey = "HKCU:\Software\ElytraGuardTests\$PID"
+# A stand-in for the game's install folder, so the guard finds one whether or
+# not WARDOGS is installed here. Empty, so no process counts as running from it.
+$gameDir = Join-Path $work 'WARDOGS'
+New-Item -ItemType Directory -Force $gameDir | Out-Null
 function Set-TestSeal { Set-ItemProperty $stateKey -Name BaselineSha256 -Value (Get-FileHash $baseline -Algorithm SHA256).Hash }
 
 # EventLog always runs and has been up for longer than a minute.
@@ -111,7 +115,7 @@ foreach ($exe in $hosts) {
         New-Item $stateKey -Force | Out-Null
         if ($case.seed) {
             # Record a baseline, then edit it to stand for Elytra's earlier setup.
-            & $exe -NoProfile -ExecutionPolicy Bypass -File $guard -DryRun -LogPath $log -BaselinePath $baseline -StateKey $stateKey @($case.args) -AcceptElytraChanges | Out-Null
+            & $exe -NoProfile -ExecutionPolicy Bypass -File $guard -DryRun -LogPath $log -BaselinePath $baseline -StateKey $stateKey -GameDir $gameDir @($case.args) -AcceptElytraChanges | Out-Null
             $b = Get-Content $baseline -Raw | ConvertFrom-Json
             foreach ($k in $case.seed.Keys) { $b.service.$k = $case.seed[$k] }
             $b | ConvertTo-Json -Depth 5 | Set-Content $baseline -Encoding UTF8
@@ -133,7 +137,7 @@ foreach ($exe in $hosts) {
         }
         try {
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $guard -DryRun -LogPath $log -BaselinePath $baseline -StateKey $stateKey @($case.args) 2>&1 | Out-String
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $guard -DryRun -LogPath $log -BaselinePath $baseline -StateKey $stateKey -GameDir $gameDir @($case.args) 2>&1 | Out-String
             $code = $LASTEXITCODE
             $took = $clock.Elapsed.TotalSeconds
         }
