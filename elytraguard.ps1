@@ -54,6 +54,10 @@
     saves the baseline. A baseline that is missing or doesn't match it is a
     warning rather than a fresh start.
 
+.PARAMETER GameDir
+    The WARDOGS install folder. Found through Steam when left out; the tests
+    set it so they don't depend on the game being installed.
+
 .PARAMETER AcceptElytraChanges
     Record Elytra's current setup as the new baseline, then exit. Run this as
     admin after checking a change the guard warned about.
@@ -68,6 +72,7 @@ param(
     [double]$HeartbeatMinutes = 5,
     [string]$BaselinePath = (Join-Path $env:ProgramData 'ElytraGuard\elytra-baseline.json'),
     [string]$StateKey = 'HKLM:\SOFTWARE\ElytraGuard',
+    [string]$GameDir,
     [switch]$AcceptElytraChanges
 )
 
@@ -482,7 +487,7 @@ function Invoke-Guard {
     }
     if ($svc.State -ne 'Running') { return 'idle' }
 
-    $gameDir = Get-WardogsDir
+    $gameDir = if ($GameDir) { $GameDir } else { Get-WardogsDir }
     $Entry.game_dir_found = [bool]$gameDir
     if (-not $gameDir) {
         # Still safe thanks to the known process names, but detection is weaker.
