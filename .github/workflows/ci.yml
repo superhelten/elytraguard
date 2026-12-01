@@ -1,0 +1,36 @@
+# The tests are plain PowerShell scripts that exit 1 on a failure. Each one runs
+# itself under Windows PowerShell 5.1 and PowerShell 7 when both are present,
+# which they are on windows-latest.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: PowerShell tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: tests\status.tests.ps1
+        shell: pwsh
+        run: .\tests\status.tests.ps1
+      - name: tests\footprint.tests.ps1
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\tests\footprint.tests.ps1
+      - name: tests\guard.tests.ps1
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\tests\guard.tests.ps1
