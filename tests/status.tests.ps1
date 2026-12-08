@@ -14,6 +14,11 @@ New-Item -ItemType Directory -Force $work | Out-Null
 
 # Any name that can't exist, so status.ps1 falls back to the log for Elytra's state.
 $noService = 'ElytraGuardTestNoSuchService'
+# Likewise for the scheduled task: status.ps1 must not read a real ElytraGuard
+# task on the machine running the tests. Cases that need a task register their
+# own under a unique name (see 'task' below) and remove it afterwards.
+$noTask = 'ElytraGuardTestNoSuchTask'
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # Timestamps are relative to the moment Line runs, and status.ps1 measures age
 # against the moment it runs. Every case therefore holds its log (and any
@@ -163,6 +168,31 @@ $cases = @(
         exit = 0
         want = @('Elytra anti-cheat is running right now')
     }
+    @{
+        # Not "need an admin prompt": that is for a task that can't be read.
+        name = 'missing task is reported as not found'
+        log  = { @((Line 1 idle $idle)) }
+        exit = 0
+        want = @('ElytraGuard: OK', "Scheduled task 'ElytraGuardTestNoSuchTask' was not found")
+        not  = @('need an admin prompt', 'could not be read')
+    }
+    @{
+        # A registered task needs an elevated prompt (the CI runner is admin).
+        name = 'enabled task is shown with its state'
+        log  = { @((Line 1 idle $idle)) }
+        task = 'Ready'
+        exit = 0
+        want = @('ElytraGuard: OK', 'Scheduled task: Ready')
+        not  = @('is disabled', 'was not found', 'need an admin prompt')
+    }
+    @{
+        name = 'disabled task is a problem'
+        log  = { @((Line 1 idle $idle)) }
+        task = 'Disabled'
+        exit = 1
+        want = { @('ElytraGuard: NOT OK', "The $taskName task is disabled.", 'Scheduled task: Disabled') }
+        not  = @('was not found', 'need an admin prompt', 'has not run')
+    }
 )
 
 $hosts = @('powershell.exe', 'pwsh.exe') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }
@@ -177,13 +207,35 @@ foreach ($exe in $hosts) {
         # empty log @() into $null, and the 'empty log' case needs the file.)
         $lines = $case.log
         if ($lines -is [scriptblock]) { $lines = @(& $lines) }
-        $want = $case.want
-        if ($want -is [scriptblock]) { $want = @(& $want) }
         if ($null -ne $lines) { Set-Content -Path $log -Value $lines -Encoding UTF8 }
         $svc = if ($case.service) { $case.service } else { $noService }
 
-        $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $status -LogPath $log -ServiceName $svc 2>&1 | Out-String
-        $code = $LASTEXITCODE
+        # A case with 'task' gets a real scheduled task in that state, under a
+        # name of its own, registered after the log so the log's ages hold.
+        $taskName = $noTask
+        $registered = $false
+        if ($case.task) {
+            if (-not $isAdmin) {
+                Write-Host "SKIP [$exe] $($case.name): registering a scheduled task needs an admin prompt" -ForegroundColor Yellow
+                continue
+            }
+            $taskName = "ElytraGuardTest-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+            $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
+            Register-ScheduledTask -TaskName $taskName -Action $action -Description 'ElytraGuard status test; safe to delete' | Out-Null
+            $registered = $true
+            if ($case.task -eq 'Disabled') { Disable-ScheduledTask -TaskName $taskName | Out-Null }
+        }
+        # (After the registration, so a name made above can be in 'want'.)
+        $want = $case.want
+        if ($want -is [scriptblock]) { $want = @(& $want) }
+
+        try {
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $status -LogPath $log -ServiceName $svc -TaskName $taskName 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally {
+            if ($registered) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue }
+        }
 
         $why = @()
         if ($code -ne $case.exit) { $why += "exit $code, expected $($case.exit)" }
@@ -204,4 +256,7 @@ foreach ($exe in $hosts) {
 
 Remove-Item $work -Recurse -Force
 if ($failed) { Write-Host "$failed failed"; exit 1 }
+# The last case may leave $LASTEXITCODE at 1 (status.ps1 exits 1 for it), and the
+# CI shell ends with `exit $LASTEXITCODE`, which would fail a run that passed.
+$global:LASTEXITCODE = 0
 Write-Host 'all passed'
