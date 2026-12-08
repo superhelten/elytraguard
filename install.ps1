@@ -82,7 +82,8 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -S
 
 $LogPath = Join-Path $LogDir 'elytraguard.log'
 function Get-LastLogLine {
-    try { if (Test-Path $LogPath) { Get-Content $LogPath -Tail 1 -ErrorAction Stop } } catch { }
+    # The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
+    try { if (Test-Path $LogPath) { Get-Content $LogPath -Tail 1 -Encoding UTF8 -ErrorAction Stop } } catch { }
 }
 
 # Setup shows status.ps1 right after this. On a reinstall the log still ends
