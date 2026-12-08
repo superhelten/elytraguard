@@ -31,11 +31,64 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit $proc.ExitCode
 }
 
-Unregister-ScheduledTask -TaskName 'ElytraGuard' -Confirm:$false -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $env:ProgramFiles 'ElytraGuard') -Recurse -Force -ErrorAction SilentlyContinue
-if ($RemoveLogs) {
-    Remove-Item (Join-Path $env:ProgramData 'ElytraGuard') -Recurse -Force -ErrorAction SilentlyContinue
-    # The baseline's seal; without the baseline it would read as deleted.
-    Remove-Item 'HKLM:\SOFTWARE\ElytraGuard' -Recurse -Force -ErrorAction SilentlyContinue
+$TaskName = 'ElytraGuard'
+
+# A run that finds the game open waits for it, for hours if need be. Stop it
+# before the task and the files go, or it outlives the removal and writes to
+# the log after the guard is gone.
+if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+        Start-Sleep -Milliseconds 500
+    }
+    if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+        Write-Warning 'The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
+    }
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
+
+# Every path is tried, whatever happened to the others, and the failures are
+# reported together at the end, so one stuck file never leaves the logs or the
+# registry key behind. A path that is not there is fine. A folder is emptied as
+# far as it goes (one locked file does not stop the rest). Setup (Inno) runs this
+# script from the Program Files folder while it holds its own unins* files open
+# there, and deletes them itself afterwards, so those do not count as a failure.
+# Any other file left in the folder does.
+function Remove-ElytraGuardFolder([string]$Path, [switch]$SetupOwnsRoot) {
+    if (-not (Test-Path $Path)) { return }
+    # Each item on its own, children before parents: Remove-Item -Recurse can give
+    # up on the rest of a folder after the first locked file.
+    $items = @(Get-ChildItem $Path -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+    foreach ($item in $items) {
+        if ($item.PSIsContainer -and (Get-ChildItem $item.FullName -Force -ErrorAction SilentlyContinue)) { continue }
+        Remove-Item $item.FullName -Force -ErrorAction SilentlyContinue
+    }
+    if (-not (Get-ChildItem $Path -Force -ErrorAction SilentlyContinue)) { Remove-Item $Path -Force -ErrorAction SilentlyContinue }
+    if (-not (Test-Path $Path)) { return }
+    $root = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $left = @(Get-ChildItem $Path -Recurse -Force -File -ErrorAction SilentlyContinue |
+        Where-Object { -not ($SetupOwnsRoot -and $_.Name -like 'unins*' -and $_.Directory.FullName.TrimEnd('\', '/') -eq $root) })
+    if ($SetupOwnsRoot -and -not $left) { return }
+    $what = if ($left) { "$($left.Count) file(s) stayed, e.g. $($left[0].Name)" } else { 'the folder stayed' }
+    throw "Could not remove $Path ($what)."
+}
+
+function Remove-ElytraGuardKey([string]$Path) {
+    if (-not (Test-Path $Path)) { return }
+    try { Remove-Item $Path -Recurse -Force -ErrorAction Stop }
+    catch { throw "Could not remove $Path ($($_.Exception.Message))." }
+}
+
+$steps = @({ Remove-ElytraGuardFolder (Join-Path $env:ProgramFiles 'ElytraGuard') -SetupOwnsRoot })
+if ($RemoveLogs) {
+    $steps += { Remove-ElytraGuardFolder (Join-Path $env:ProgramData 'ElytraGuard') }
+    # The baseline's seal; without the baseline it would read as deleted.
+    $steps += { Remove-ElytraGuardKey 'HKLM:\SOFTWARE\ElytraGuard' }
+}
+$problems = New-Object System.Collections.Generic.List[string]
+foreach ($step in $steps) {
+    try { & $step } catch { $problems.Add($_.Exception.Message) }
+}
+if ($problems.Count) { throw "$($problems -join ' ') ElytraGuard was not fully removed." }
 Write-Host 'ElytraGuard removed.'
