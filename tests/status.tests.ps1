@@ -256,4 +256,7 @@ foreach ($exe in $hosts) {
 
 Remove-Item $work -Recurse -Force
 if ($failed) { Write-Host "$failed failed"; exit 1 }
+# The last case may leave $LASTEXITCODE at 1 (status.ps1 exits 1 for it), and the
+# CI shell ends with `exit $LASTEXITCODE`, which would fail a run that passed.
+$global:LASTEXITCODE = 0
 Write-Host 'all passed'
