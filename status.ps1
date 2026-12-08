@@ -8,7 +8,8 @@
 [CmdletBinding()]
 param(
     [string]$LogPath = (Join-Path $env:ProgramData 'ElytraGuard\elytraguard.log'),
-    [string]$ServiceName = 'Elytra.Service'
+    [string]$ServiceName = 'Elytra.Service',
+    [string]$TaskName = 'ElytraGuard'
 )
 
 # What a logged result means, for one run or a stretch of identical runs.
@@ -47,16 +48,32 @@ $problems = @()
 $lines = @()
 
 try {
-    $task = Get-ScheduledTask -TaskName 'ElytraGuard' -ErrorAction Stop
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
     $info = $task | Get-ScheduledTaskInfo
     $taskNote = "Scheduled task: $($task.State)"
     if ($info.NextRunTime) { $taskNote += ", next run $(Format-When $info.NextRunTime)" }
     # 267009 = running now, 267011 = has not run yet; neither is a failure.
     if ($info.LastTaskResult -notin 0, 267009, 267011) { $taskNote += ", last run exited with code $($info.LastTaskResult)" }
-    if ($task.State -eq 'Disabled') { $problems += 'The ElytraGuard task is disabled.' }
+    if ($task.State -eq 'Disabled') { $problems += "The $TaskName task is disabled." }
 }
 catch {
-    $taskNote = 'Scheduled task details need an admin prompt; that is normal.'
+    # Tell "no such task" from "not allowed to read it" by the error's category
+    # and id, not its text, which is translated on non-English Windows. Neither
+    # changes the verdict: a prompt without admin rights may not see the task.
+    $err = $_
+    $denied = ($err.Exception -is [UnauthorizedAccessException]) -or $err.Exception.HResult -eq -2147024891 -or
+        "$($err.FullyQualifiedErrorId) $($err.Exception.Message)" -match 'AccessDenied|UnauthorizedAccess|0x80070005|denied'
+    $missing = $err.CategoryInfo.Category -eq 'ObjectNotFound' -or $err.FullyQualifiedErrorId -like '*NotFound*'
+    # A missing cmdlet is also "not found", but says nothing about the task.
+    if ($missing -and $err.Exception -isnot [Management.Automation.CommandNotFoundException]) {
+        $taskNote = "Scheduled task '$TaskName' was not found. Is ElytraGuard installed? An admin prompt shows it if it is."
+    }
+    elseif ($denied) {
+        $taskNote = 'Scheduled task details need an admin prompt; that is normal.'
+    }
+    else {
+        $taskNote = "Scheduled task details could not be read: $($err.Exception.Message)"
+    }
 }
 
 if (-not (Test-Path $LogPath)) {
