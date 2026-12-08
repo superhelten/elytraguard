@@ -617,4 +617,6 @@ foreach ($exe in $hosts) {
 Remove-Item $work -Recurse -Force
 Remove-Item 'HKCU:\Software\ElytraGuardTests' -Recurse -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed failed"; exit 1 }
+# The last case exits 1 on purpose, and the pwsh step ends with exit $LASTEXITCODE.
+$global:LASTEXITCODE = 0
 Write-Host 'all passed'
