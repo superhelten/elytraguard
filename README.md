@@ -84,7 +84,7 @@ Either way, the installer:
 ## Is it working?
 
 ```powershell
-& "$env:ProgramFiles\ElytraGuard\status.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\ElytraGuard\status.ps1"
 ```
 
 This prints a verdict, whether Elytra is running right now, and what the
@@ -179,8 +179,9 @@ recognized. Changes to Elytra itself are watched too; see
    The 45 seconds cover the switch from launcher to game client.
 3. If the service started less than 10 minutes ago, or its start time can't
    be read, leave it alone, so a game that is still starting up is never cut
-   off. This step is skipped after waiting for the game, since the game has
-   then clearly come and gone.
+   off. After waiting for the game, the 10-minute check is skipped, since the
+   game has then clearly come and gone, but a start time that can't be read
+   still leaves the service alone.
 4. Otherwise, stop the service.
 
 Every run appends one JSON line to
@@ -197,7 +198,7 @@ log and in `status.ps1`, on every run, until you have looked at it and
 accept it:
 
 ```powershell
-& "$env:ProgramFiles\ElytraGuard\elytraguard.ps1" -AcceptElytraChanges
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\ElytraGuard\elytraguard.ps1" -AcceptElytraChanges
 ```
 
 Without admin rights, this asks for them through the Windows prompt and
@@ -282,7 +283,7 @@ sum(count_over_time({job="elytraguard"} [15m]))
 sum(count_over_time({job="elytraguard"} | json | service_state="Running" | game_running="false" [20m]))
 
 # Guard reported a problem: alert when > 0
-sum(count_over_time({job="elytraguard", level=~"warn|error"} [10m]))
+sum(count_over_time({job="elytraguard"} | json | level=~"warn|error" [10m]))
 ```
 
 ## Development

@@ -111,4 +111,4 @@ Write-Host "ElytraGuard installed. First run: $runState"
 if ($last -ne $before) { Write-Host "First run logged: $last" }
 else { Write-Host 'The first run has not written to the log after 60 seconds; the status may show an older check until it does.' }
 Write-Host "Log: $LogPath"
-Write-Host "Check health any time: & `"$BinDir\status.ps1`""
+Write-Host "Check health any time: powershell -NoProfile -ExecutionPolicy Bypass -File `"$BinDir\status.ps1`""
