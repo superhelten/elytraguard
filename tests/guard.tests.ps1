@@ -336,6 +336,147 @@ foreach ($exe in $hosts) {
     }
 }
 
+# Steam discovery (elytraguard.ps1: Get-SteamLibraries, Get-WardogsDir). Each
+# case runs in its own process under both hosts: a wrapper dot-sources the
+# guard (which defines the functions and runs nothing) and calls one of them.
+# Nothing real is read or written:
+# - Get-ItemProperty is shadowed by a function, so the Steam registry keys are
+#   never read (HKLM needs admin rights to write, and a developer machine
+#   with Steam would leak its real path into the result). The stand-in answers
+#   for one named key only, which picks the branch: WOW6432Node, plain Valve,
+#   or neither.
+# - With neither key, the guard falls back to ${env:ProgramFiles(x86)}\Steam.
+#   The wrapper points that variable at the temp folder, in its own process
+#   only. Shadowing alone could not cover this branch, and the variable alone
+#   could not keep the real registry out. A function shadow and a process-
+#   local variable behave the same under 5.1 and 7 and need no admin rights.
+# Every case builds its own Steam folder, libraries and manifests under $work.
+$steamWrapper = Join-Path $work 'steam-wrapper.ps1'
+Set-Content $steamWrapper @'
+param($Guard, $StandInPath, $StandInKey, $Pf86, $Call)
+$ErrorActionPreference = 'Stop'
+. $Guard
+${env:ProgramFiles(x86)} = $Pf86
+# Not named Steam: Get-SteamLibraries has its own $steam, which the stand-in would
+# see instead (functions read their caller's variables).
+function Get-ItemProperty { [CmdletBinding()] param($Path, $Name) if ($Path -eq $StandInKey) { [pscustomobject]@{ InstallPath = $StandInPath } } }
+if ((Get-Command Get-ItemProperty).CommandType -ne 'Function') { throw 'Get-ItemProperty is not the stand-in' }
+if ($Call -eq 'libs') { foreach ($l in @(Get-SteamLibraries)) { "item=$l" } }
+else { $d = Get-WardogsDir; "item=$(if ($null -eq $d) { '<null>' } else { $d })" }
+'end'
+'@
+$wow = 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam'
+$plain = 'HKLM:\SOFTWARE\Valve\Steam'
+# via: which key answers ('fallback' = none). vdf: write libraryfolders.vdf
+# naming the Steam folder and both libraries, as Steam does. acfs: manifests
+# for app 1867240, in 'steam', 'lib1' or 'lib2'; make = also create the
+# install folder; raw = the manifest text, without an installdir. want: paths
+# with {steam}, {lib1}, {lib2} filled in, or '<null>'.
+$steamCases = @(
+    @{
+        # Every branch of the vdf parse: doubled backslashes become single
+        # ones, a path with a space survives, "label" and "apps" lines are
+        # ignored, and the Steam folder named in the vdf is not listed twice.
+        name = 'libraries: the registry path and two libraries from the vdf'
+        call = 'libs'; via = $wow; vdf = $true
+        want = '{steam}', '{lib1}', '{lib2}'
+    }
+    @{
+        name = 'libraries: the second registry key is used when the first is missing'
+        call = 'libs'; via = $plain; vdf = $true
+        want = '{steam}', '{lib1}', '{lib2}'
+    }
+    @{
+        # No registry value and no vdf: only the Steam folder, from Program Files (x86).
+        name = 'libraries: no vdf gives only the Steam folder'
+        call = 'libs'; via = 'fallback'; vdf = $false
+        want = '{steam}'
+    }
+    @{
+        name = 'game folder: manifest in the second library'
+        call = 'dir'; via = 'fallback'; vdf = $true
+        acfs = @(@{ in = 'lib2'; dir = 'WARDOGS'; make = $true })
+        want = '{lib2}\steamapps\common\WARDOGS'
+    }
+    @{
+        name = 'game folder: manifest in the Steam folder itself'
+        call = 'dir'; via = $wow; vdf = $false
+        acfs = @(@{ in = 'steam'; dir = 'WARDOGS Test'; make = $true })
+        want = '{steam}\steamapps\common\WARDOGS Test'
+    }
+    @{
+        # The first library holds a leftover manifest; the loop goes on.
+        name = 'game folder: a stale manifest in the first library does not hide the install'
+        call = 'dir'; via = 'fallback'; vdf = $true
+        acfs = @(@{ in = 'lib1'; dir = 'OldName'; make = $false }, @{ in = 'lib2'; dir = 'WARDOGS'; make = $true })
+        want = '{lib2}\steamapps\common\WARDOGS'
+    }
+    @{
+        name = 'game folder: manifest but no install folder gives nothing'
+        call = 'dir'; via = 'fallback'; vdf = $true
+        acfs = @(@{ in = 'lib2'; dir = 'WARDOGS'; make = $false })
+        want = '<null>'
+    }
+    @{
+        name = 'game folder: no manifest gives nothing, even with a folder named WARDOGS'
+        call = 'dir'; via = 'fallback'; vdf = $true; strayDir = $true
+        want = '<null>'
+    }
+    @{
+        name = 'game folder: manifest without installdir gives nothing'
+        call = 'dir'; via = 'fallback'; vdf = $true
+        acfs = @(@{ in = 'lib2'; dir = 'WARDOGS'; make = $true; raw = $true })
+        want = '<null>'
+    }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $steamCases) {
+        $r = Join-Path $work 'steam-case'
+        Remove-Item $r -Recurse -Force -ErrorAction SilentlyContinue
+        $pf86 = Join-Path $r 'ProgramFiles-x86'
+        $steam = if ($case.via -eq 'fallback') { Join-Path $pf86 'Steam' } else { Join-Path $r 'Registered\Steam' }
+        $lib = @{ steam = $steam; lib1 = (Join-Path $r 'Games\SteamLibrary'); lib2 = (Join-Path $r 'Disk 2\Steam Library') }
+        foreach ($d in $lib.Values) { New-Item -ItemType Directory -Force (Join-Path $d 'steamapps') | Out-Null }
+        if ($case.vdf) {
+            # One entry per library, backslashes doubled as Steam writes them.
+            $entries = @($lib.steam, $lib.lib1, $lib.lib2) | ForEach-Object -Begin { $i = 0 } -Process {
+                "`t`"$i`"`r`n`t{`r`n`t`t`"path`"`t`t`"$($_ -replace '\\', '\\')`"`r`n`t`t`"label`"`t`t`"`"`r`n" +
+                "`t`t`"apps`"`r`n`t`t{`r`n`t`t`t`"228980`"`t`t`"123456`"`r`n`t`t}`r`n`t}`r`n"; $i++
+            }
+            [IO.File]::WriteAllText((Join-Path $lib.steam 'steamapps\libraryfolders.vdf'), "`"libraryfolders`"`r`n{`r`n$($entries -join '')}`r`n")
+        }
+        foreach ($a in $case.acfs) {
+            $body = if ($a.raw) { "`t`"appid`"`t`t`"1867240`"`r`n" } else { "`t`"appid`"`t`t`"1867240`"`r`n`t`"installdir`"`t`t`"$($a.dir)`"`r`n" }
+            [IO.File]::WriteAllText((Join-Path $lib[$a.in] 'steamapps\appmanifest_1867240.acf'), "`"AppState`"`r`n{`r`n$body}`r`n")
+            if ($a.make) { New-Item -ItemType Directory -Force (Join-Path $lib[$a.in] "steamapps\common\$($a.dir)") | Out-Null }
+        }
+        if ($case.strayDir) { New-Item -ItemType Directory -Force (Join-Path $lib.lib2 'steamapps\common\WARDOGS') | Out-Null }
+
+        $key = if ($case.via -eq 'fallback') { 'none' } else { $case.via }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $steamWrapper -Guard $guard -StandInPath $steam -StandInKey $key -Pf86 $pf86 -Call $case.call 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = 'Stop' }
+
+        $why = @()
+        $lines = @($out -split '\r?\n' | Where-Object { $_ })
+        $got = @($lines | Where-Object { $_.StartsWith('item=') } | ForEach-Object { $_.Substring(5) })
+        $want = @($case.want | ForEach-Object { $t = $_; foreach ($k in $lib.Keys) { $t = $t.Replace("{$k}", $lib[$k]) }; $t })
+        if ($code -ne 0) { $why += "exit $code, expected 0" }
+        if ($lines -notcontains 'end') { $why += 'the wrapper did not finish' }
+        if (($got -join '|') -ne ($want -join '|')) { $why += "got '$($got -join "' '")', expected '$($want -join "' '")'" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
+    }
+}
+
 Remove-Item $work -Recurse -Force
 Remove-Item 'HKCU:\Software\ElytraGuardTests' -Recurse -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed failed"; exit 1 }
