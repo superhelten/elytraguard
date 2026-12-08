@@ -1,0 +1,89 @@
+<#
+.SYNOPSIS
+    Helper for footprint.tests.ps1: runs install.ps1 or uninstall.ps1 with the
+    machine-changing cmdlets shadowed, so nothing real is touched.
+.DESCRIPTION
+    Reads a scenario file (JSON) and runs the script from it with its own
+    Program Files and ProgramData folders (under the temp folder), a scheduled
+    task that is faked, the registry key redirected, and a clock that
+    Start-Sleep moves forward instead of waiting. Writes what the script
+    printed, the calls it made and any error to the result file named in the
+    scenario. Not a test on its own; not run by CI directly.
+#>
+param([Parameter(Mandatory)][string]$ScenarioPath)
+
+$ErrorActionPreference = 'Stop'
+$global:EGT = Get-Content $ScenarioPath -Raw | ConvertFrom-Json
+if (-not $EGT.programFiles.StartsWith([IO.Path]::GetTempPath())) { throw 'The test folders must be under the temp folder.' }
+$env:ProgramFiles = $EGT.programFiles
+$env:ProgramData = $EGT.programData
+$global:calls = New-Object System.Collections.Generic.List[string]
+$global:lines = New-Object System.Collections.Generic.List[string]
+$global:now = [datetime]::Now
+$global:stopped = $false
+$global:polls = 0
+
+function Add-Call($name, $a) { $global:calls.Add((@($name) + @($a | ForEach-Object { "$_" })) -join ' ') }
+
+# The clock: the scripts wait with deadlines, which would take real minutes.
+function Get-Date { $global:now }
+function Start-Sleep {
+    $ms = 0
+    for ($i = 0; $i -lt $args.Count; $i++) {
+        if ($args[$i] -eq '-Seconds') { $ms = [double]$args[$i + 1] * 1000 }
+        elseif ($args[$i] -eq '-Milliseconds') { $ms = [double]$args[$i + 1] }
+    }
+    $global:now = $global:now.AddMilliseconds($ms)
+}
+
+# The task: absent, ready, running until stopped, or running whatever happens.
+function Get-ScheduledTask {
+    $state = switch ($global:EGT.task) {
+        'absent' { return $null }
+        'stuck' { 'Running' }
+        'running' { if ($global:stopped -and ++$global:polls -gt 2) { 'Ready' } else { 'Running' } }
+        default { 'Ready' }
+    }
+    [pscustomobject]@{ TaskName = 'ElytraGuard'; State = $state }
+}
+function Stop-ScheduledTask { $global:stopped = $true; Add-Call 'Stop-ScheduledTask' $args }
+function Unregister-ScheduledTask { Add-Call 'Unregister-ScheduledTask' $args }
+function New-ScheduledTaskAction { Add-Call 'New-ScheduledTaskAction' $args; 'ACTION' }
+function New-ScheduledTaskTrigger { Add-Call 'New-ScheduledTaskTrigger' $args; 'TRIGGER' }
+function New-ScheduledTaskSettingsSet { Add-Call 'New-ScheduledTaskSettingsSet' $args; 'SETTINGS' }
+function New-ScheduledTaskPrincipal { Add-Call 'New-ScheduledTaskPrincipal' $args; 'PRINCIPAL' }
+function Register-ScheduledTask { Add-Call 'Register-ScheduledTask' $args }
+function Set-Acl { Add-Call 'Set-Acl' ($args | Where-Object { $_ -is [string] }) }
+function Get-ScheduledTaskInfo { [pscustomobject]@{ LastTaskResult = [int]$global:EGT.taskResult } }
+# A first run that logs: the line the guard would write. Empty: it never logs.
+function Start-ScheduledTask {
+    Add-Call 'Start-ScheduledTask' $args
+    if ($global:EGT.logLine) { Add-Content -Path (Join-Path $env:ProgramData 'ElytraGuard\elytraguard.log') -Value $global:EGT.logLine }
+}
+# Only reached if the script wrongly takes the "ask for admin" path.
+function Start-Process { Add-Call 'Start-Process' $args; throw 'blocked: the script tried to start an elevated process' }
+
+# The seal's registry key is redirected to a test key; nothing else changes.
+function Test-Path {
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path)
+    if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
+    Microsoft.PowerShell.Management\Test-Path -Path $Path
+}
+function Remove-Item {
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [switch]$Recurse, [switch]$Force)
+    if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
+    Microsoft.PowerShell.Management\Remove-Item -Path $Path -Recurse:$Recurse -Force:$Force
+}
+
+$result = [ordered]@{ lines = @(); calls = @(); error = '' }
+try {
+    $params = @{}
+    foreach ($p in $EGT.params.PSObject.Properties) { $params[$p.Name] = $p.Value }
+    & $EGT.script @params *>&1 | ForEach-Object {
+        $global:lines.Add($(if ($_ -is [System.Management.Automation.WarningRecord]) { "WARNING: $_" } else { "$_" }))
+    }
+}
+catch { $result.error = $_.Exception.Message }
+$result.lines = @($global:lines)
+$result.calls = @($global:calls)
+$result | ConvertTo-Json -Depth 4 | Set-Content $EGT.result
