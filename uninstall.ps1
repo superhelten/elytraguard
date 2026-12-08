@@ -48,18 +48,47 @@ if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
 
-# A path that is not there is fine. One that cannot be removed (a file in use,
-# no rights) stops the script, so it does not report a removal that did not happen.
-function Remove-ElytraGuardPath([string]$Path) {
+# Every path is tried, whatever happened to the others, and the failures are
+# reported together at the end, so one stuck file never leaves the logs or the
+# registry key behind. A path that is not there is fine. A folder is emptied as
+# far as it goes (one locked file does not stop the rest). Setup (Inno) runs this
+# script from the Program Files folder while it holds its own unins* files open
+# there, and deletes them itself afterwards, so those do not count as a failure.
+# Any other file left in the folder does.
+function Remove-ElytraGuardFolder([string]$Path, [switch]$SetupOwnsRoot) {
     if (-not (Test-Path $Path)) { return }
-    try { Remove-Item $Path -Recurse -Force -ErrorAction Stop }
-    catch { throw "Could not remove $Path ($($_.Exception.Message)). ElytraGuard was not fully removed." }
+    # Each item on its own, children before parents: Remove-Item -Recurse can give
+    # up on the rest of a folder after the first locked file.
+    $items = @(Get-ChildItem $Path -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+    foreach ($item in $items) {
+        if ($item.PSIsContainer -and (Get-ChildItem $item.FullName -Force -ErrorAction SilentlyContinue)) { continue }
+        Remove-Item $item.FullName -Force -ErrorAction SilentlyContinue
+    }
+    if (-not (Get-ChildItem $Path -Force -ErrorAction SilentlyContinue)) { Remove-Item $Path -Force -ErrorAction SilentlyContinue }
+    if (-not (Test-Path $Path)) { return }
+    $root = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $left = @(Get-ChildItem $Path -Recurse -Force -File -ErrorAction SilentlyContinue |
+        Where-Object { -not ($SetupOwnsRoot -and $_.Name -like 'unins*' -and $_.Directory.FullName.TrimEnd('\', '/') -eq $root) })
+    if ($SetupOwnsRoot -and -not $left) { return }
+    $what = if ($left) { "$($left.Count) file(s) stayed, e.g. $($left[0].Name)" } else { 'the folder stayed' }
+    throw "Could not remove $Path ($what)."
 }
 
-Remove-ElytraGuardPath (Join-Path $env:ProgramFiles 'ElytraGuard')
-if ($RemoveLogs) {
-    Remove-ElytraGuardPath (Join-Path $env:ProgramData 'ElytraGuard')
-    # The baseline's seal; without the baseline it would read as deleted.
-    Remove-ElytraGuardPath 'HKLM:\SOFTWARE\ElytraGuard'
+function Remove-ElytraGuardKey([string]$Path) {
+    if (-not (Test-Path $Path)) { return }
+    try { Remove-Item $Path -Recurse -Force -ErrorAction Stop }
+    catch { throw "Could not remove $Path ($($_.Exception.Message))." }
 }
+
+$steps = @({ Remove-ElytraGuardFolder (Join-Path $env:ProgramFiles 'ElytraGuard') -SetupOwnsRoot })
+if ($RemoveLogs) {
+    $steps += { Remove-ElytraGuardFolder (Join-Path $env:ProgramData 'ElytraGuard') }
+    # The baseline's seal; without the baseline it would read as deleted.
+    $steps += { Remove-ElytraGuardKey 'HKLM:\SOFTWARE\ElytraGuard' }
+}
+$problems = New-Object System.Collections.Generic.List[string]
+foreach ($step in $steps) {
+    try { & $step } catch { $problems.Add($_.Exception.Message) }
+}
+if ($problems.Count) { throw "$($problems -join ' ') ElytraGuard was not fully removed." }
 Write-Host 'ElytraGuard removed.'

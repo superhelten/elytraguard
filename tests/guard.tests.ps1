@@ -247,22 +247,36 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 $uninstall = Join-Path $PSScriptRoot '..\uninstall.ps1'
 $wrapper = Join-Path $work 'uninstall-wrapper.ps1'
 Set-Content $wrapper @'
-param($Uninstall, $Root, $Calls)
+param($Uninstall, $Root, $Calls, [switch]$NoTask, [switch]$RemoveLogs)
 $ErrorActionPreference = 'Stop'
 $env:ProgramFiles = Join-Path $Root 'ProgramFiles'
 $env:ProgramData = Join-Path $Root 'ProgramData'
 $state = @{ stopped = $false }
-function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ State = $(if ($state.stopped) { 'Ready' } else { 'Running' }) } }
+function Get-ScheduledTask { param($TaskName, $ErrorAction) if (-not $NoTask) { [pscustomobject]@{ State = $(if ($state.stopped) { 'Ready' } else { 'Running' }) } } }
 function Stop-ScheduledTask { param($TaskName, $ErrorAction) $state.stopped = $true; Add-Content $Calls 'stop' }
 function Unregister-ScheduledTask { param($TaskName, $Confirm, $ErrorAction) Add-Content $Calls 'unregister' }
-foreach ($n in 'Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask') {
+# The registry key is never touched: HKLM paths are only noted, the rest is real.
+function Test-Path { [CmdletBinding()] param($Path) if ($Path -like 'HKLM:*') { return $true }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
+function Remove-Item { [CmdletBinding()] param($Path, [switch]$Recurse, [switch]$Force) if ($Path -like 'HKLM:*') { Add-Content $Calls 'key'; return }; Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters }
+foreach ($n in 'Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'Test-Path', 'Remove-Item') {
     if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
 }
-& $Uninstall
+& $Uninstall -RemoveLogs:$RemoveLogs
 '@
+# hold: a file kept open without sharing, so it cannot be deleted. Setup (Inno)
+# does the same to its unins000.dat while it runs uninstall.ps1. ok: the run
+# says 'removed' and exits 0. gone/stays: paths under the temp root afterwards.
 $uninstallCases = @(
-    @{ name = 'uninstall stops the task, then removes it and the files'; lock = $false }
-    @{ name = 'uninstall does not say removed when a file stays'; lock = $true }
+    @{ name = 'uninstall stops the task, then removes it and the files'; ok = $true
+       calls = 'stop,unregister'; gone = 'ProgramFiles\ElytraGuard'; stays = 'ProgramData\ElytraGuard\guard.log' }
+    @{ name = 'uninstall does not say removed when a file stays'; ok = $false; hold = 'status.ps1'
+       calls = 'stop,unregister'; gone = 'ProgramFiles\ElytraGuard\elytraguard.ps1'; stays = 'ProgramFiles\ElytraGuard\status.ps1' }
+    @{ name = 'uninstall -RemoveLogs still clears the logs when a file stays'; ok = $false; hold = 'status.ps1'; logs = $true
+       calls = 'stop,unregister,key'; gone = 'ProgramData\ElytraGuard', 'ProgramFiles\ElytraGuard\elytraguard.ps1'; stays = 'ProgramFiles\ElytraGuard\status.ps1' }
+    @{ name = 'uninstall ignores what setup leaves (unins000.*, uninstall.ps1)'; ok = $true; hold = 'unins000.dat'; logs = $true
+       calls = 'stop,unregister,key'; gone = 'ProgramData\ElytraGuard', 'ProgramFiles\ElytraGuard\elytraguard.ps1'; stays = 'ProgramFiles\ElytraGuard\unins000.dat' }
+    @{ name = 'uninstall without a task makes no task calls'; ok = $true; notask = $true
+       calls = ''; gone = 'ProgramFiles\ElytraGuard'; stays = 'ProgramData\ElytraGuard\guard.log' }
 )
 foreach ($exe in $hosts) {
     foreach ($case in $uninstallCases) {
@@ -274,14 +288,20 @@ foreach ($exe in $hosts) {
         $calls = Join-Path $work 'uninstall-calls.txt'
         $installed = Join-Path $root 'ProgramFiles\ElytraGuard'
         Remove-Item $root, $calls -Recurse -Force -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force $installed | Out-Null
-        Set-Content (Join-Path $installed 'elytraguard.ps1') 'not really the guard'
+        New-Item -ItemType Directory -Force $installed, (Join-Path $root 'ProgramData\ElytraGuard') | Out-Null
+        Set-Content (Join-Path $root 'ProgramData\ElytraGuard\guard.log') 'a log'
+        foreach ($f in 'elytraguard.ps1', 'status.ps1', 'unins000.dat', 'unins000.exe', 'uninstall.ps1') {
+            Set-Content (Join-Path $installed $f) 'not really the file'
+        }
         $holder = $null
         # No sharing, so the file cannot be deleted while the script runs.
-        if ($case.lock) { $holder = [IO.File]::Open((Join-Path $installed 'elytraguard.ps1'), 'Open', 'Read', 'None') }
+        if ($case.hold) { $holder = [IO.File]::Open((Join-Path $installed $case.hold), 'Open', 'Read', 'None') }
+        $extra = @()
+        if ($case.logs) { $extra += '-RemoveLogs' }
+        if ($case.notask) { $extra += '-NoTask' }
         try {
             $ErrorActionPreference = 'Continue'
-            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $wrapper -Uninstall $uninstall -Root $root -Calls $calls 2>&1 | Out-String
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $wrapper -Uninstall $uninstall -Root $root -Calls $calls @extra 2>&1 | Out-String
             $code = $LASTEXITCODE
             $ErrorActionPreference = 'Stop'
         }
@@ -294,18 +314,18 @@ foreach ($exe in $hosts) {
         # Error text can be wrapped by the host, so compare without whitespace.
         $flat = $out -replace '\s', ''
         $got = if (Test-Path $calls) { (Get-Content $calls) -join ',' } else { '' }
-        if ($got -ne 'stop,unregister') { $why += "task calls '$got', expected 'stop,unregister'" }
-        if ($case.lock) {
+        if ($got -ne $case.calls) { $why += "calls '$got', expected '$($case.calls)'" }
+        if ($case.ok) {
+            if ($code -ne 0) { $why += "exit $code, expected 0" }
+            if (-not $flat.Contains('ElytraGuardremoved.')) { $why += "output lacks 'removed'" }
+        }
+        else {
             if ($code -eq 0) { $why += 'exit 0 although a file stayed' }
             if ($flat.Contains('ElytraGuardremoved.')) { $why += "output says 'removed' although a file stayed" }
             if (-not $flat.Contains('notfullyremoved')) { $why += "output lacks 'not fully removed'" }
-            if (-not (Test-Path $installed)) { $why += 'the folder is gone although a file was held open' }
         }
-        else {
-            if ($code -ne 0) { $why += "exit $code, expected 0" }
-            if (-not $flat.Contains('ElytraGuardremoved.')) { $why += "output lacks 'removed'" }
-            if (Test-Path $installed) { $why += 'the folder is still there' }
-        }
+        foreach ($p in $case.gone) { if (Test-Path (Join-Path $root $p)) { $why += "$p is still there" } }
+        foreach ($p in $case.stays) { if (-not (Test-Path (Join-Path $root $p))) { $why += "$p is gone" } }
         if ($why) {
             $failed++
             Write-Host "FAIL [$exe] $($case.name)" -ForegroundColor Red
