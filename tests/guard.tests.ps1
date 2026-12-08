@@ -2,7 +2,8 @@
 .SYNOPSIS
     Runs elytraguard.ps1 in dry-run mode against real services and checks
     what it logs, under both Windows PowerShell 5.1 and PowerShell 7 when
-    present. No admin rights needed. Every run uses -DryRun, so no service is
+    present. No admin rights needed, except for the uninstall.ps1 checks, which
+    are skipped without them. Every guard run uses -DryRun, so no service is
     ever stopped; nothing outside a temp folder is written.
 #>
 [CmdletBinding()]
@@ -233,6 +234,85 @@ foreach ($exe in $hosts) {
         else {
             Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green
         }
+    }
+}
+
+# uninstall.ps1 must stop the task before it removes it (a guard that waits for
+# the game would otherwise outlive the removal), and must not say 'removed'
+# when a file stays. It asks for admin rights, with a prompt, unless it has
+# them, so this only runs as admin. The task cmdlets are swapped for functions
+# that only note the call and Program Files points into the temp folder, so no
+# real task or file is touched.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$uninstall = Join-Path $PSScriptRoot '..\uninstall.ps1'
+$wrapper = Join-Path $work 'uninstall-wrapper.ps1'
+Set-Content $wrapper @'
+param($Uninstall, $Root, $Calls)
+$ErrorActionPreference = 'Stop'
+$env:ProgramFiles = Join-Path $Root 'ProgramFiles'
+$env:ProgramData = Join-Path $Root 'ProgramData'
+$state = @{ stopped = $false }
+function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ State = $(if ($state.stopped) { 'Ready' } else { 'Running' }) } }
+function Stop-ScheduledTask { param($TaskName, $ErrorAction) $state.stopped = $true; Add-Content $Calls 'stop' }
+function Unregister-ScheduledTask { param($TaskName, $Confirm, $ErrorAction) Add-Content $Calls 'unregister' }
+foreach ($n in 'Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask') {
+    if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
+}
+& $Uninstall
+'@
+$uninstallCases = @(
+    @{ name = 'uninstall stops the task, then removes it and the files'; lock = $false }
+    @{ name = 'uninstall does not say removed when a file stays'; lock = $true }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $uninstallCases) {
+        if (-not $isAdmin) {
+            Write-Host "skip [$exe] $($case.name): needs admin rights" -ForegroundColor Yellow
+            continue
+        }
+        $root = Join-Path $work 'uninstall-root'
+        $calls = Join-Path $work 'uninstall-calls.txt'
+        $installed = Join-Path $root 'ProgramFiles\ElytraGuard'
+        Remove-Item $root, $calls -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force $installed | Out-Null
+        Set-Content (Join-Path $installed 'elytraguard.ps1') 'not really the guard'
+        $holder = $null
+        # No sharing, so the file cannot be deleted while the script runs.
+        if ($case.lock) { $holder = [IO.File]::Open((Join-Path $installed 'elytraguard.ps1'), 'Open', 'Read', 'None') }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $wrapper -Uninstall $uninstall -Root $root -Calls $calls 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+        }
+        finally {
+            $ErrorActionPreference = 'Stop'
+            if ($holder) { $holder.Dispose() }
+        }
+
+        $why = @()
+        # Error text can be wrapped by the host, so compare without whitespace.
+        $flat = $out -replace '\s', ''
+        $got = if (Test-Path $calls) { (Get-Content $calls) -join ',' } else { '' }
+        if ($got -ne 'stop,unregister') { $why += "task calls '$got', expected 'stop,unregister'" }
+        if ($case.lock) {
+            if ($code -eq 0) { $why += 'exit 0 although a file stayed' }
+            if ($flat.Contains('ElytraGuardremoved.')) { $why += "output says 'removed' although a file stayed" }
+            if (-not $flat.Contains('notfullyremoved')) { $why += "output lacks 'not fully removed'" }
+            if (-not (Test-Path $installed)) { $why += 'the folder is gone although a file was held open' }
+        }
+        else {
+            if ($code -ne 0) { $why += "exit $code, expected 0" }
+            if (-not $flat.Contains('ElytraGuardremoved.')) { $why += "output lacks 'removed'" }
+            if (Test-Path $installed) { $why += 'the folder is still there' }
+        }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
     }
 }
 

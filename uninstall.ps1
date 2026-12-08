@@ -31,11 +31,35 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit $proc.ExitCode
 }
 
-Unregister-ScheduledTask -TaskName 'ElytraGuard' -Confirm:$false -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $env:ProgramFiles 'ElytraGuard') -Recurse -Force -ErrorAction SilentlyContinue
+$TaskName = 'ElytraGuard'
+
+# A run that finds the game open waits for it, for hours if need be. Stop it
+# before the task and the files go, or it outlives the removal and writes to
+# the log after the guard is gone.
+if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+        Start-Sleep -Milliseconds 500
+    }
+    if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+        Write-Warning 'The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
+    }
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+}
+
+# A path that is not there is fine. One that cannot be removed (a file in use,
+# no rights) stops the script, so it does not report a removal that did not happen.
+function Remove-ElytraGuardPath([string]$Path) {
+    if (-not (Test-Path $Path)) { return }
+    try { Remove-Item $Path -Recurse -Force -ErrorAction Stop }
+    catch { throw "Could not remove $Path ($($_.Exception.Message)). ElytraGuard was not fully removed." }
+}
+
+Remove-ElytraGuardPath (Join-Path $env:ProgramFiles 'ElytraGuard')
 if ($RemoveLogs) {
-    Remove-Item (Join-Path $env:ProgramData 'ElytraGuard') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ElytraGuardPath (Join-Path $env:ProgramData 'ElytraGuard')
     # The baseline's seal; without the baseline it would read as deleted.
-    Remove-Item 'HKLM:\SOFTWARE\ElytraGuard' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ElytraGuardPath 'HKLM:\SOFTWARE\ElytraGuard'
 }
 Write-Host 'ElytraGuard removed.'
