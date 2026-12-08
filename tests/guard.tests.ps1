@@ -4,7 +4,9 @@
     what it logs, under both Windows PowerShell 5.1 and PowerShell 7 when
     present. No admin rights needed, except for the uninstall.ps1 checks, which
     are skipped without them. Every guard run uses -DryRun, so no service is
-    ever stopped; nothing outside a temp folder is written.
+    ever stopped; nothing outside a temp folder is written. The stop path and
+    the error path are run too, with Stop-Service and Get-Service replaced by
+    functions that only note the call.
 #>
 [CmdletBinding()]
 param()
@@ -477,7 +479,144 @@ foreach ($exe in $hosts) {
     }
 }
 
+# The stop path and the run's last line of defence (the catch that logs an
+# error and exits 1). Each case runs in its own process under both hosts: a
+# wrapper dot-sources the guard (which runs nothing), swaps the cmdlets that
+# touch services and processes for functions that only note the call, and then
+# calls Invoke-GuardMain, as the script itself does at its end. No real service
+# is stopped. Get-Service answers with an object whose WaitForStatus notes its
+# call, as the real one is a method.
+# fail: what throws, as a comma list: stop (Stop-Service), wait (WaitForStatus
+# times out), lookup (Get-ElytraService), get (Get-Service, which the catch
+# uses to read the state). calls: the notes, in order. out: log fields that
+# must match. absent: a log field that must not exist.
+$mainWrapper = Join-Path $work 'main-wrapper.ps1'
+Set-Content $mainWrapper @'
+param($Guard, $Log, $Base, $Key, $Dir, $Calls, $Fail, [switch]$Accept)
+$ErrorActionPreference = 'Stop'
+$more = @{}
+if ($Accept) { $more.AcceptElytraChanges = $true }
+. $Guard -LogPath $Log -BaselinePath $Base -StateKey $Key -GameDir $Dir @more
+$failing = @($Fail -split ',')
+$service = [pscustomobject]@{ Name = 'Elytra.Test'; State = 'Running'; ProcessId = 4242 }
+function Get-ElytraService { if ($failing -contains 'lookup') { throw 'service lookup failed' }; $service }
+# The footprint check has its own tests; here it must not read the machine.
+function Update-Footprint { param($Entry, $Svc) }
+function Get-CimInstance { param($ClassName) [pscustomobject]@{ ProcessId = 4242; Name = 'svchost.exe'; ExecutablePath = $null; CreationDate = (Get-Date).AddMinutes(-30) } }
+function Stop-Service {
+    [CmdletBinding()] param($Name, [switch]$Force, [switch]$NoWait)
+    Add-Content $Calls "stop $Name force=$($Force.IsPresent) nowait=$($NoWait.IsPresent)"
+    if ($failing -contains 'stop') { throw 'Access is denied' }
+}
+function Get-Service {
+    [CmdletBinding()] param($Name)
+    Add-Content $Calls "get $Name"
+    if ($failing -contains 'get') { throw 'Cannot find any service' }
+    $status = if ($failing -contains 'wait') { 'StopPending' } else { 'Running' }
+    $o = [pscustomobject]@{ Status = $status }
+    $o | Add-Member -MemberType ScriptMethod -Name WaitForStatus -Value ({
+        param($Status, $Timeout)
+        Add-Content $Calls "wait $Status $($Timeout.TotalSeconds)"
+        if ($failing -contains 'wait') { throw 'Timed out waiting for the service to reach Stopped' }
+    }.GetNewClosure())
+    $o
+}
+foreach ($n in 'Get-ElytraService', 'Update-Footprint', 'Get-CimInstance', 'Stop-Service', 'Get-Service') {
+    if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
+}
+Invoke-GuardMain
+'end'
+'@
+$mainCases = @(
+    @{
+        name = 'stop: stops the service without waiting, then waits 30 s for Stopped'
+        fail = 'none'; exit = 0; end = $true; result = 'stopped'; level = 'info'
+        calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test', 'wait Stopped 30'
+        out = @{ service = 'Elytra.Test'; service_state = 'Stopped'; game_running = $false }
+    }
+    @{
+        name = 'error: a stop that fails is logged with the state, and exits 1'
+        fail = 'stop'; exit = 1; result = 'error'; level = 'error'; message = 'Access is denied'
+        calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test'
+        out = @{ service = 'Elytra.Test'; service_state = 'Running' }
+    }
+    @{
+        name = 'error: a stop that times out is logged as an error, and exits 1'
+        fail = 'wait'; exit = 1; result = 'error'; level = 'error'; message = 'Timed out waiting'
+        calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test', 'wait Stopped 30', 'get Elytra.Test'
+        out = @{ service = 'Elytra.Test'; service_state = 'StopPending' }
+    }
+    @{
+        name = 'error: before a service is found the configured name is used'
+        fail = 'lookup'; exit = 1; result = 'error'; level = 'error'; message = 'service lookup failed'
+        calls = 'get Elytra.Service'
+        out = @{ service_state = 'Running' }; absent = 'service'
+    }
+    @{
+        name = 'error: still logged and exits 1 when the state cannot be read'
+        fail = 'lookup,get'; exit = 1; result = 'error'; level = 'error'; message = 'service lookup failed'
+        calls = 'get Elytra.Service'
+        absent = 'service_state'
+    }
+    @{
+        name = 'error: accepting prints the message and exits 1'
+        fail = 'lookup'; accept = $true; exit = 1; result = 'error'; level = 'error'; message = 'service lookup failed'
+        calls = 'get Elytra.Service'; inOutput = 'service lookup failed'
+        out = @{ service_state = 'Running' }
+    }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $mainCases) {
+        $log = Join-Path $work 'main.log'
+        $calls = Join-Path $work 'main-calls.txt'
+        Remove-Item $log, $calls, $baseline -Recurse -Force -ErrorAction SilentlyContinue
+        $extra = @()
+        if ($case.accept) { $extra += '-Accept' }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $mainWrapper -Guard $guard -Log $log -Base $baseline -Key $stateKey -Dir $gameDir -Calls $calls -Fail $case.fail @extra 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = 'Stop' }
+
+        $why = @()
+        $lines = @()
+        if (Test-Path $log) { $lines = @(Get-Content $log | ConvertFrom-Json) }
+        $got = if (Test-Path $calls) { @(Get-Content $calls) } else { @() }
+        if ($code -ne $case.exit) { $why += "exit $code, expected $($case.exit)" }
+        # Exiting from the function ends the wrapper before it says 'end'.
+        $ended = [bool]($out -match '(?m)^end\s*$')
+        if ($ended -ne [bool]$case.end) { $why += "the wrapper's 'end' is $(if ($case.end) { 'missing' } else { 'there' })" }
+        if (($got -join '|') -ne ($case.calls -join '|')) { $why += "calls '$($got -join ' | ')', expected '$($case.calls -join ' | ')'" }
+        if ($case.inOutput -and -not $out.Contains($case.inOutput)) { $why += "output lacks '$($case.inOutput)'" }
+        # Dot-sourcing must have run nothing: one line, from Invoke-GuardMain.
+        if ($lines.Count -ne 1) { $why += "$($lines.Count) log lines, expected 1" }
+        else {
+            $l = $lines[0]
+            if ($l.result -ne $case.result) { $why += "result '$($l.result)', expected '$($case.result)'" }
+            if ($l.level -ne $case.level) { $why += "level '$($l.level)', expected '$($case.level)'" }
+            if ($case.message -and -not "$($l.message)".Contains($case.message)) { $why += "message '$($l.message)'" }
+            if (-not $case.message -and $l.PSObject.Properties['message']) { $why += "unexpected message '$($l.message)'" }
+            foreach ($k in $case.out.Keys) {
+                if ("$($l.$k)" -ne "$($case.out[$k])") { $why += "$k '$($l.$k)', expected '$($case.out[$k])'" }
+            }
+            if ($case.absent -and $l.PSObject.Properties[$case.absent]) { $why += "unexpected field $($case.absent)" }
+            if ($case.result -eq 'stopped' -and -not ($l.uptime_min -ge 29 -and $l.uptime_min -lt 40)) { $why += "uptime_min '$($l.uptime_min)'" }
+            foreach ($k in 'time', 'version', 'interval_min') { if (-not $l.PSObject.Properties[$k]) { $why += "no $k" } }
+        }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
+    }
+}
+
 Remove-Item $work -Recurse -Force
 Remove-Item 'HKCU:\Software\ElytraGuardTests' -Recurse -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed failed"; exit 1 }
+# The last case exits 1 on purpose, and the pwsh step ends with exit $LASTEXITCODE.
+$global:LASTEXITCODE = 0
 Write-Host 'all passed'

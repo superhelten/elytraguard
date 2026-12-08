@@ -531,6 +531,27 @@ function Invoke-Guard {
     'stopped'
 }
 
+# One run: decide, act, log. A failure is logged as an error and ends the
+# script with exit code 1. A function so the tests can call it; the script
+# calls it at its very end.
+function Invoke-GuardMain {
+    $entry = @{ level = 'info' }
+    try {
+        $entry.result = Invoke-Guard $entry
+        Write-GuardLog $entry
+    }
+    catch {
+        $entry.level = 'error'
+        $entry.result = 'error'
+        $entry.message = $_.Exception.Message
+        $name = if ($entry.ContainsKey('service')) { $entry.service } else { $ServiceName }
+        try { $entry.service_state = [string](Get-Service -Name $name -ErrorAction Stop).Status } catch { }
+        try { Write-GuardLog $entry } catch { }
+        if ($AcceptElytraChanges) { Write-Host $entry.message -ForegroundColor Red }
+        exit 1
+    }
+}
+
 # Dot-sourced (by the tests): define the functions, run nothing.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -559,18 +580,4 @@ if ($AcceptElytraChanges -and $StateKey -like 'HKLM:*' -and
     exit $proc.ExitCode
 }
 
-$entry = @{ level = 'info' }
-try {
-    $entry.result = Invoke-Guard $entry
-    Write-GuardLog $entry
-}
-catch {
-    $entry.level = 'error'
-    $entry.result = 'error'
-    $entry.message = $_.Exception.Message
-    $name = if ($entry.ContainsKey('service')) { $entry.service } else { $ServiceName }
-    try { $entry.service_state = [string](Get-Service -Name $name -ErrorAction Stop).Status } catch { }
-    try { Write-GuardLog $entry } catch { }
-    if ($AcceptElytraChanges) { Write-Host $entry.message -ForegroundColor Red }
-    exit 1
-}
+Invoke-GuardMain
