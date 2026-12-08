@@ -72,8 +72,21 @@ else {
 $last = if ($lines) { $lines[-1] } else { $null }
 $age = if ($last) { ((Get-Date) - $last.when).TotalMinutes } else { $null }
 
+# How often the task starts the guard, as the guard logged it. Lines from
+# older guards lack the field (StrictMode throws on a missing property), and a
+# value that isn't a positive number is ignored: both fall back to 5.
+$interval = 5
 if ($last) {
-    if ($age -gt 15) {
+    $field = $last.PSObject.Properties['interval_min']
+    $n = 0.0
+    if ($field -and [double]::TryParse("$($field.Value)", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and $n -ge 1 -and $n -le 60) {
+        $interval = [math]::Round($n)
+    }
+}
+$silentLimit = [math]::Max(15, 3 * $interval)
+
+if ($last) {
+    if ($age -gt $silentLimit) {
         $problems += "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?"
     }
 
@@ -124,7 +137,7 @@ if ($last) {
     $ago = if ($age -lt 1) { 'just now' }
     elseif ($age -lt 120) { "$([math]::Round($age)) min ago" }
     else { "$([math]::Round($age / 60)) h ago" }
-    Write-Host "  Last check $ago (checks run every 5 min)."
+    Write-Host "  Last check $ago (checks run every $interval min)."
 
     # Collapse runs that logged the same thing into one line.
     $groups = @()
