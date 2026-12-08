@@ -69,6 +69,23 @@ $cases = @(
         want = 'accepted'; footprint = 'recorded'
     }
     @{
+        # Over 1 MB, the log moves to '.1' and the new log starts afresh.
+        name = 'a log over 1 MB is rotated'
+        args = @('-ServiceName', $stopped); prefill = 1MB + 1
+        want = 'idle'; rotated = $true
+    }
+    @{
+        # How the log is held: Read access with FileShare.ReadWrite, without
+        # Delete. Move-Item needs Delete on a file somebody else has open, so
+        # it hits a sharing violation, while the guard's own append (Write
+        # access, share ReadWrite|Delete, elytraguard.ps1:97) fits beside the
+        # hold. FileShare.None would break the append too, and ReadWrite|Delete
+        # would let the Move through.
+        name = 'a log held open is not rotated, and the guard goes on'
+        args = @('-ServiceName', $stopped); prefill = 1MB + 1; hold = $true
+        want = 'idle'; rotated = $false
+    }
+    @{
         # A baseline that can't be saved (here: a folder in its place, as
         # good as a missing admin right) must not be reported as recorded.
         name = 'accepting fails loudly'
@@ -110,7 +127,7 @@ $failed = 0
 foreach ($exe in $hosts) {
     foreach ($case in $cases) {
         $log = Join-Path $work 'elytraguard.log'
-        Remove-Item $log, $marker, $baseline -Recurse -ErrorAction SilentlyContinue
+        Remove-Item $log, "$log.1", $marker, $baseline -Recurse -ErrorAction SilentlyContinue
         Remove-Item $stateKey -Recurse -ErrorAction SilentlyContinue
         New-Item $stateKey -Force | Out-Null
         if ($case.seed) {
@@ -126,6 +143,15 @@ foreach ($exe in $hosts) {
         }
         if ($case.baselineIsDir) { New-Item -ItemType Directory $baseline | Out-Null }
         if ($case.corrupt) { Set-Content $baseline '{ not json'; Set-TestSeal }
+        # Filler JSON lines to just over $case.prefill bytes: a big log for the guard.
+        $prefilled = 0
+        if ($case.prefill) {
+            $filler = '{"filler":"' + ('x' * 1000) + '"}' + "`r`n"
+            [IO.File]::WriteAllText($log, $filler * [int][math]::Ceiling($case.prefill / $filler.Length))
+            $prefilled = (Get-Item $log).Length
+        }
+        $holder = $null
+        if ($case.hold) { $holder = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite') }
         $started = @()
         if ($case.game) {
             $started += Start-Process $fakeGame -ArgumentList '-n', $case.game, '127.0.0.1' -WindowStyle Hidden -PassThru
@@ -142,6 +168,7 @@ foreach ($exe in $hosts) {
             $took = $clock.Elapsed.TotalSeconds
         }
         finally {
+            if ($holder) { $holder.Dispose() }
             foreach ($p in $started) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
             # The second stand-in, started by the wrapper; never the real game.
             Get-Process -Name 'WardogsLauncher-Shipping' -ErrorAction SilentlyContinue |
@@ -154,6 +181,18 @@ foreach ($exe in $hosts) {
         $why = @()
         $wantExit = if ($case.ContainsKey('exit')) { $case.exit } else { 0 }
         if ($code -ne $wantExit) { $why += "exit $code, expected $wantExit" }
+        if ($case.prefill) {
+            $old = "$log.1"
+            if ($case.rotated) {
+                if (-not (Test-Path $old)) { $why += 'no .1 file' }
+                elseif ((Get-Item $old).Length -ne $prefilled) { $why += ".1 is $((Get-Item $old).Length) bytes, expected $prefilled" }
+                if ($lines.Count -ne 1) { $why += "$($lines.Count) lines in the new log, expected 1" }
+            }
+            else {
+                if (Test-Path $old) { $why += 'rotated although the log was held open' }
+                if ((Get-Item $log).Length -le $prefilled) { $why += 'the line was not appended to the held log' }
+            }
+        }
         if ($case.notInOutput -and $out.Contains($case.notInOutput)) { $why += "output says '$($case.notInOutput)'" }
         if ($case.inOutput -and -not $out.Contains($case.inOutput)) { $why += "output lacks '$($case.inOutput)'" }
         if (-not $lines) { $why += 'no log line' }
