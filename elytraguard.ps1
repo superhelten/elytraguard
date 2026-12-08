@@ -44,6 +44,11 @@
 .PARAMETER HeartbeatMinutes
     While waiting for the game to close, log a line this often.
 
+.PARAMETER IntervalMinutes
+    How often the scheduled task starts the guard (install.ps1 passes its own
+    -IntervalMinutes). It is only written to the log, so status.ps1 knows how
+    long a silence is normal. It changes nothing about what the guard does.
+
 .PARAMETER BaselinePath
     The record of how Elytra is set up: its service settings, its program
     files and anything else it installed. Each run compares against it; see
@@ -70,6 +75,7 @@ param(
     [string]$ServiceName = 'Elytra.Service',
     [int]$SettleSeconds = 45,
     [double]$HeartbeatMinutes = 5,
+    [ValidateRange(1, 60)][int]$IntervalMinutes = 5,
     [string]$BaselinePath = (Join-Path $env:ProgramData 'ElytraGuard\elytra-baseline.json'),
     [string]$StateKey = 'HKLM:\SOFTWARE\ElytraGuard',
     [string]$GameDir,
@@ -91,6 +97,7 @@ function Write-GuardLog {
     }
     $Entry['time'] = (Get-Date).ToUniversalTime().ToString('o')
     $Entry['version'] = '1.2.6'
+    $Entry['interval_min'] = $IntervalMinutes
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Entry | ConvertTo-Json -Compress) + "`r`n")
     # Share read/write/delete: Add-Content fails while a log shipper (e.g. a
     # Docker bind mount) has the file open.

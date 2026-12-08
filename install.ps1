@@ -66,7 +66,7 @@ Set-Acl -Path $LogDir -AclObject $acl
 
 $script = Join-Path $BinDir 'elytraguard.ps1'
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -GraceMinutes $GraceMinutes"
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -GraceMinutes $GraceMinutes -IntervalMinutes $IntervalMinutes"
 $triggers = @(
     (New-ScheduledTaskTrigger -AtStartup),
     (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes))

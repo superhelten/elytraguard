@@ -71,6 +71,26 @@ $cases = @(
                  'Nothing to do, Elytra already stopped (2 checks)')
     }
     @{
+        # install.ps1 allows -IntervalMinutes up to 60; the guard logs it as interval_min.
+        name = 'a 30 min interval is not silent after 40 min'
+        log  = { @((Line 45 idle ($idle + @{ interval_min = 30 })), (Line 40 idle ($idle + @{ interval_min = 30 }))) }
+        exit = 0
+        want = @('ElytraGuard: OK', 'Last check 40 min ago (checks run every 30 min)')
+        not  = @('has not run')
+    }
+    @{
+        name = 'a 30 min interval is silent after 100 min'
+        log  = { @((Line 100 idle ($idle + @{ interval_min = 30 }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'The guard has not run for 100 minutes', 'checks run every 30 min')
+    }
+    @{
+        name = 'a 5 min interval is silent after 20 min'
+        log  = { @((Line 25 idle ($idle + @{ interval_min = 5 })), (Line 20 idle ($idle + @{ interval_min = 5 }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'The guard has not run for 20 minutes', 'checks run every 5 min')
+    }
+    @{
         name = 'warning line'
         log  = { @((Line 1 game_running ($playing + @{ level = 'warn'; message = 'WARDOGS install folder not found' }))) }
         exit = 1
