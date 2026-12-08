@@ -17,6 +17,7 @@ if (-not $Inner) {
         if ($LASTEXITCODE) { $failed++ }
     }
     if ($failed) { exit 1 }
+    $global:LASTEXITCODE = 0
     Write-Host 'all passed'
     return
 }
@@ -335,7 +336,7 @@ $firstRun = @(
 foreach ($c in $firstRun) {
     Test-InstallCase "install: first run $($c.name)" $true {
         param($dir, $why)
-        if ($c.old) { New-Item -ItemType Directory -Force "$dir\pd\ElytraGuard" | Out-Null; Set-Content "$dir\pd\ElytraGuard\elytraguard.log" $c.old }
+        if ($c['old']) { New-Item -ItemType Directory -Force "$dir\pd\ElytraGuard" | Out-Null; Set-Content "$dir\pd\ElytraGuard\elytraguard.log" $c['old'] }
         $r = Invoke-Harness $dir 'install.ps1' @{} @{ taskResult = $c.result; logLine = $c.log }
         if ($r.error) { $why.Add("error: $($r.error)") }
         foreach ($line in $c.want) { if ($r.lines -notcontains $line) { $why.Add("missing '$line'; got: $($r.lines -join ' | ')") } }
@@ -367,14 +368,14 @@ foreach ($c in $unCases) {
     Test-InstallCase "uninstall: $($c.name)" $true {
         param($dir, $why)
         New-InstalledFiles $dir
-        $params = if ($c.params) { $c.params } else { @{} }
+        $params = if ($c['params']) { $c['params'] } else { @{} }
         $r = Invoke-Harness $dir 'uninstall.ps1' $params @{ task = $c.task }
         if ($r.error) { $why.Add("error: $($r.error)") }
         $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
         if (($names -join ',') -ne ($c.calls -join ',')) { $why.Add("calls '$($names -join ',')', wanted '$($c.calls -join ',')'") }
         if ($r.lines -notcontains 'ElytraGuard removed.') { $why.Add("report: $($r.lines -join ' | ')") }
-        if ($c.warn -and $r.lines -notcontains $c.warn) { $why.Add("no warning: $($r.lines -join ' | ')") }
-        if (-not $c.warn -and (Test-AnyContains $r.lines 'WARNING')) { $why.Add('unexpected warning') }
+        if ($c['warn'] -and $r.lines -notcontains $c['warn']) { $why.Add("no warning: $($r.lines -join ' | ')") }
+        if (-not $c['warn'] -and (Test-AnyContains $r.lines 'WARNING')) { $why.Add('unexpected warning') }
         foreach ($f in $c.gone) { if (Test-Path "$dir\$f") { $why.Add("$f still there") } }
         foreach ($f in $c.kept) { if (-not (Test-Path "$dir\$f")) { $why.Add("$f was removed") } }
         if ((Test-Path $igKey) -ne $c.key) { $why.Add("registry key present: $(Test-Path $igKey)") }
@@ -395,18 +396,18 @@ foreach ($c in $lockCases) {
         New-InstalledFiles $dir
         $held = [IO.File]::Open("$dir\pf\ElytraGuard\$($c.lock)", 'OpenOrCreate', 'ReadWrite', 'None')
         try {
-            $params = if ($c.params) { $c.params } else { @{} }
+            $params = if ($c['params']) { $c['params'] } else { @{} }
             $r = Invoke-Harness $dir 'uninstall.ps1' $params
         }
         finally { $held.Dispose() }
-        if ($c.error) { if (-not $r.error.EndsWith($c.error)) { $why.Add("error '$($r.error)'") } }
+        if ($c['error']) { if (-not $r.error.EndsWith($c['error'])) { $why.Add("error '$($r.error)'") } }
         elseif ($r.error) { $why.Add("error: $($r.error)") }
-        if ($c.error -and $r.lines -contains 'ElytraGuard removed.') { $why.Add('said removed') }
+        if ($c['error'] -and $r.lines -contains 'ElytraGuard removed.') { $why.Add('said removed') }
         if (-not (Test-Path "$dir\pf\ElytraGuard\$($c.lock)")) { $why.Add('the locked file is gone') }
         foreach ($f in 'elytraguard.ps1', 'status.ps1', 'bin\x.dll') {
             if ($f -ne $c.lock -and (Test-Path "$dir\pf\ElytraGuard\$f")) { $why.Add("$f stayed too") }
         }
-        if ($c.params -and ((Test-Path "$dir\pd\ElytraGuard") -or (Test-Path $igKey))) { $why.Add('logs or seal left behind') }
+        if ($c['params'] -and ((Test-Path "$dir\pd\ElytraGuard") -or (Test-Path $igKey))) { $why.Add('logs or seal left behind') }
     }
 }
 Remove-Item $igKey -Recurse -ErrorAction SilentlyContinue
