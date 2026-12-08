@@ -542,7 +542,7 @@ $mainCases = @(
     }
     @{
         name = 'error: a stop that times out is logged as an error, and exits 1'
-        fail = 'wait'; exit = 1; result = 'error'; level = 'error'; message = 'Timed out waiting'
+        fail = 'wait'; exit = 1; result = 'error'; level = 'error'; message = 'Timed out waiting for the service to reach Stopped'; wrapped = $true
         calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test', 'wait Stopped 30', 'get Elytra.Test'
         out = @{ service = 'Elytra.Test'; service_state = 'StopPending' }
     }
@@ -595,7 +595,14 @@ foreach ($exe in $hosts) {
             $l = $lines[0]
             if ($l.result -ne $case.result) { $why += "result '$($l.result)', expected '$($case.result)'" }
             if ($l.level -ne $case.level) { $why += "level '$($l.level)', expected '$($case.level)'" }
-            if ($case.message -and -not "$($l.message)".Contains($case.message)) { $why += "message '$($l.message)'" }
+            # The whole message, not a part of it. A throw inside the scripted WaitForStatus
+            # may come back wrapped by PowerShell ('Exception calling ...'), which such a
+            # case allows for; any other difference fails.
+            if ($case.message) {
+                $msg = "$($l.message)"
+                $wrapped = "Exception calling `"WaitForStatus`" with `"2`" argument(s): `"$($case.message)`""
+                if ($msg -cne $case.message -and -not ($case['wrapped'] -eq $true -and $msg -ceq $wrapped)) { $why += "message '$msg', expected '$($case.message)'" }
+            }
             if (-not $case.message -and $l.PSObject.Properties['message']) { $why += "unexpected message '$($l.message)'" }
             foreach ($k in $case.out.Keys) {
                 if ("$($l.$k)" -ne "$($case.out[$k])") { $why += "$k '$($l.$k)', expected '$($case.out[$k])'" }

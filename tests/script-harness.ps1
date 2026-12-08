@@ -22,6 +22,8 @@ $global:lines = New-Object System.Collections.Generic.List[string]
 $global:now = [datetime]::Now
 $global:stopped = $false
 $global:polls = 0
+$global:refused = New-Object System.Collections.Generic.List[string]
+$global:clockStart = $global:now
 
 function Add-Call($name, $a) { $global:calls.Add((@($name) + @($a | ForEach-Object { "$_" })) -join ' ') }
 
@@ -69,13 +71,33 @@ function Test-Path {
     if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
     Microsoft.PowerShell.Management\Test-Path -Path $Path
 }
+# Deleting is the one thing here that could hurt, so the shadow refuses (throws
+# and returns, so the real delete never runs) anything but the temp folder and the test
+# key. The path is resolved first, so '..' cannot lead out of the temp folder.
 function Remove-Item {
     [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [switch]$Recurse, [switch]$Force)
     if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
+    $inTestKey = $Path -like 'HKCU:\Software\ElytraGuardTests\*' -and $Path -notlike '*..*'
+    $inTemp = $false
+    if (-not $inTestKey) {
+        try {
+            $full = [IO.Path]::GetFullPath($Path)
+            $inTemp = $full.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase)
+        }
+        catch { }
+    }
+    if (-not ($inTestKey -or $inTemp)) {
+        # Also noted for the result: a script's own -ErrorAction SilentlyContinue
+        # may let the run go on after the throw, and the refusal must still fail.
+        $message = "Remove-Item refused: '$Path' is outside the temp folder and the HKCU test key."
+        $global:refused.Add($message)
+        throw $message
+        return
+    }
     Microsoft.PowerShell.Management\Remove-Item -Path $Path -Recurse:$Recurse -Force:$Force
 }
 
-$result = [ordered]@{ lines = @(); calls = @(); error = '' }
+$result = [ordered]@{ lines = @(); calls = @(); error = ''; clock = 0 }
 try {
     $params = @{}
     foreach ($p in $EGT.params.PSObject.Properties) { $params[$p.Name] = $p.Value }
@@ -84,6 +106,10 @@ try {
     }
 }
 catch { $result.error = $_.Exception.Message }
+# A refused delete outranks the script's own error: it means the test is unsafe.
+if ($global:refused.Count) { $result.error = $global:refused[0] }
 $result.lines = @($global:lines)
 $result.calls = @($global:calls)
+# How far the fake clock moved: Start-Sleep adds to it, nothing else does.
+$result.clock = ($global:now - $global:clockStart).TotalSeconds
 $result | ConvertTo-Json -Depth 4 | Set-Content $EGT.result
