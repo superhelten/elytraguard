@@ -100,7 +100,7 @@ What happened:
   14:36        WARDOGS closed, Elytra stopped by ElytraGuard 47 s later
   14:41-14:46  Nothing to do, Elytra already stopped (2 checks)
 
-Scheduled task details need an admin prompt; that is normal.
+Scheduled task 'ElytraGuard' was not found. Is ElytraGuard installed? An admin prompt shows it if it is.
 ```
 
 It shows `NOT OK` and exits with code 1 for:
@@ -110,7 +110,9 @@ It shows `NOT OK` and exits with code 1 for:
 - warnings or errors in the log;
 - Elytra still running without the game after several runs.
 
-Run it in an admin PowerShell to see the task details too.
+The line about the scheduled task is what an ordinary prompt shows: it may not see the task, which
+runs as SYSTEM, even when it is installed. Run it in an admin PowerShell to see
+the task details too.
 
 ### Staying up to date
 

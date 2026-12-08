@@ -5,16 +5,25 @@
     PowerShell 7 when present. Also checks install.ps1 and uninstall.ps1
     with the task, the ACL and the registry key faked (see
     script-harness.ps1); those cases need admin rights and are skipped
-    without them. Nothing outside a temp folder and a HKCU test key is written.
+    without them, or fail when the CI variable is set (the runner is admin).
+    Nothing outside a temp folder and a HKCU test key is written; the key is
+    removed when the run ends.
 #>
 [CmdletBinding()]
 param([switch]$Inner)
 
 if (-not $Inner) {
     $failed = 0
-    foreach ($exe in @('powershell.exe', 'pwsh.exe') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }) {
-        & $exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Inner
-        if ($LASTEXITCODE) { $failed++ }
+    try {
+        foreach ($exe in @('powershell.exe', 'pwsh.exe') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }) {
+            & $exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Inner
+            if ($LASTEXITCODE) { $failed++ }
+        }
+    }
+    finally {
+        # The cases keep their registry keys under this one; a run that died
+        # half-way (or exited 1) must not leave them behind.
+        Remove-Item 'HKCU:\Software\ElytraGuardTests' -Recurse -ErrorAction SilentlyContinue
     }
     if ($failed) { exit 1 }
     $global:LASTEXITCODE = 0
@@ -253,16 +262,25 @@ function Invoke-Harness([string]$dir, [string]$target, [hashtable]$params = @{},
     foreach ($k in $scenario.Keys) { $s[$k] = $scenario[$k] }
     $s | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
     & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'script-harness.ps1') "$dir\scenario.json" | Out-Null
-    if (-not (Test-Path "$dir\result.json")) { return [pscustomobject]@{ lines = @(); calls = @(); error = 'the harness wrote no result' } }
+    if (-not (Test-Path "$dir\result.json")) { return [pscustomobject]@{ lines = @(); calls = @(); error = 'the harness wrote no result'; clock = -1.0 } }
     $r = Get-Content "$dir\result.json" -Raw | ConvertFrom-Json
-    [pscustomobject]@{ lines = @($r.lines); calls = @($r.calls); error = "$($r.error)" }
+    # clock: seconds the fake clock moved, i.e. how long the script waited.
+    [pscustomobject]@{ lines = @($r.lines); calls = @($r.calls); error = "$($r.error)"; clock = [double]$r.clock }
 }
 function Get-Call($r, [string]$name) { @($r.calls | Where-Object { $_.StartsWith($name) }) }
 function Test-AnyContains($list, [string]$part) { @($list | Where-Object { $_.Contains($part) }).Count -gt 0 }
 
 # Runs $run with a fresh temp folder and a list to add reasons to; fails if any.
 function Test-InstallCase([string]$name, [bool]$needsAdmin, [scriptblock]$run) {
-    if ($needsAdmin -and -not $igAdmin) { Write-Host "skip [$exe] $name (needs admin rights)" -ForegroundColor Yellow; return }
+    if ($needsAdmin -and -not $igAdmin) {
+        # The CI runner is admin, so there a missing right is a fault, not a reason to skip.
+        if ($env:CI) {
+            $script:failed++
+            Write-Host "FAIL [$exe] $name (needs admin rights, and this CI run has none)" -ForegroundColor Red
+        }
+        else { Write-Host "skip [$exe] $name (needs admin rights)" -ForegroundColor Yellow }
+        return
+    }
     $dir = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-install-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
     New-Item -ItemType Directory -Force "$dir\pf", "$dir\pd" | Out-Null
     $why = New-Object System.Collections.Generic.List[string]
@@ -376,6 +394,10 @@ foreach ($c in $unCases) {
         if ($r.lines -notcontains 'ElytraGuard removed.') { $why.Add("report: $($r.lines -join ' | ')") }
         if ($c['warn'] -and $r.lines -notcontains $c['warn']) { $why.Add("no warning: $($r.lines -join ' | ')") }
         if (-not $c['warn'] -and (Test-AnyContains $r.lines 'WARNING')) { $why.Add('unexpected warning') }
+        # The wait is on the fake clock: 30 s for a task that will not stop (the
+        # deadline, in 0.5 s steps), less for one that stops, none without a task.
+        if ($c['warn']) { if ($r.clock -lt 30 -or $r.clock -ge 31) { $why.Add("the clock moved $($r.clock) s, expected 30") } }
+        elseif ($r.clock -ge 30) { $why.Add("the clock moved $($r.clock) s, expected under 30") }
         foreach ($f in $c.gone) { if (Test-Path "$dir\$f") { $why.Add("$f still there") } }
         foreach ($f in $c.kept) { if (-not (Test-Path "$dir\$f")) { $why.Add("$f was removed") } }
         if ((Test-Path $igKey) -ne $c.key) { $why.Add("registry key present: $(Test-Path $igKey)") }

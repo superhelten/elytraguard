@@ -2,7 +2,10 @@
 .SYNOPSIS
     Runs status.ps1 against generated logs and checks its output and exit
     code, under both Windows PowerShell 5.1 and PowerShell 7 when present.
-    No admin rights needed; nothing outside a temp folder is touched.
+    Logs live in a temp folder. The cases that need a scheduled task register
+    a short-lived one under a name of its own (and remove it in a finally),
+    which takes admin rights: without them those cases are skipped with a
+    note, or fail when the CI variable is set (the runner is admin there).
 #>
 [CmdletBinding()]
 param()
@@ -214,22 +217,31 @@ foreach ($exe in $hosts) {
         # name of its own, registered after the log so the log's ages hold.
         $taskName = $noTask
         $registered = $false
-        if ($case.task) {
-            if (-not $isAdmin) {
-                Write-Host "SKIP [$exe] $($case.name): registering a scheduled task needs an admin prompt" -ForegroundColor Yellow
-                continue
+        if ($case.task -and -not $isAdmin) {
+            # The CI runner is admin, so there a missing right is a fault, not a reason to skip.
+            if ($env:CI) {
+                $failed++
+                Write-Host "FAIL [$exe] $($case.name): registering a scheduled task needs admin rights, and this CI run has none" -ForegroundColor Red
             }
-            $taskName = "ElytraGuardTest-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-            $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
-            Register-ScheduledTask -TaskName $taskName -Action $action -Description 'ElytraGuard status test; safe to delete' | Out-Null
-            $registered = $true
-            if ($case.task -eq 'Disabled') { Disable-ScheduledTask -TaskName $taskName | Out-Null }
+            else {
+                Write-Host "SKIP [$exe] $($case.name): registering a scheduled task needs an admin prompt" -ForegroundColor Yellow
+            }
+            continue
         }
-        # (After the registration, so a name made above can be in 'want'.)
-        $want = $case.want
-        if ($want -is [scriptblock]) { $want = @(& $want) }
 
         try {
+            if ($case.task) {
+                $taskName = "ElytraGuardTest-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+                # Set before registering, so a task made before a later step fails is still removed.
+                $registered = $true
+                $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
+                Register-ScheduledTask -TaskName $taskName -Action $action -Description 'ElytraGuard status test; safe to delete' | Out-Null
+                if ($case.task -eq 'Disabled') { Disable-ScheduledTask -TaskName $taskName | Out-Null }
+            }
+            # (After the registration, so a name made above can be in 'want'.)
+            $want = $case.want
+            if ($want -is [scriptblock]) { $want = @(& $want) }
+
             $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $status -LogPath $log -ServiceName $svc -TaskName $taskName 2>&1 | Out-String
             $code = $LASTEXITCODE
         }
