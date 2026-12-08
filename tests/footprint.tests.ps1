@@ -2,8 +2,10 @@
 .SYNOPSIS
     Checks how elytraguard.ps1 compares Elytra's setup with its baseline,
     and that it inventories a folder, under both Windows PowerShell 5.1 and
-    PowerShell 7 when present. No admin rights needed; nothing outside a
-    temp folder is written.
+    PowerShell 7 when present. Also checks install.ps1 and uninstall.ps1
+    with the task, the ACL and the registry key faked (see
+    script-harness.ps1); those cases need admin rights and are skipped
+    without them. Nothing outside a temp folder and a HKCU test key is written.
 #>
 [CmdletBinding()]
 param([switch]$Inner)
@@ -233,5 +235,180 @@ if ($why) {
     $why | ForEach-Object { Write-Host "     $_" }
 }
 else { Write-Host "pass [$exe] only valid signatures count" -ForegroundColor Green }
+
+# install.ps1 and uninstall.ps1, run in a child process by tests\script-harness.ps1
+# with the scheduled task, the ACL, the registry key and the clock faked and
+# Program Files and ProgramData moved to a temp folder. The script body needs
+# admin rights (without them the script asks for a UAC prompt), so the cases
+# that run it are skipped, with a note, when the tests run without them.
+$igAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$igKey = "HKCU:\Software\ElytraGuardTests\install-$PID"
+
+function Invoke-Harness([string]$dir, [string]$target, [hashtable]$params = @{}, [hashtable]$scenario = @{}) {
+    $s = @{
+        script = (Join-Path (Split-Path $PSScriptRoot) $target); params = $params; programFiles = "$dir\pf"; programData = "$dir\pd"
+        task = 'absent'; taskResult = 0; logLine = '{"result":"ok"}'; keyPath = $igKey; result = "$dir\result.json"
+    }
+    foreach ($k in $scenario.Keys) { $s[$k] = $scenario[$k] }
+    $s | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
+    & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'script-harness.ps1') "$dir\scenario.json" | Out-Null
+    if (-not (Test-Path "$dir\result.json")) { return [pscustomobject]@{ lines = @(); calls = @(); error = 'the harness wrote no result' } }
+    $r = Get-Content "$dir\result.json" -Raw | ConvertFrom-Json
+    [pscustomobject]@{ lines = @($r.lines); calls = @($r.calls); error = "$($r.error)" }
+}
+function Get-Call($r, [string]$name) { @($r.calls | Where-Object { $_.StartsWith($name) }) }
+function Test-AnyContains($list, [string]$part) { @($list | Where-Object { $_.Contains($part) }).Count -gt 0 }
+
+# Runs $run with a fresh temp folder and a list to add reasons to; fails if any.
+function Test-InstallCase([string]$name, [bool]$needsAdmin, [scriptblock]$run) {
+    if ($needsAdmin -and -not $igAdmin) { Write-Host "skip [$exe] $name (needs admin rights)" -ForegroundColor Yellow; return }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-install-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    New-Item -ItemType Directory -Force "$dir\pf", "$dir\pd" | Out-Null
+    $why = New-Object System.Collections.Generic.List[string]
+    try { & $run $dir $why } catch { $why.Add("threw: $($_.Exception.Message)") }
+    finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($why.Count) {
+        $script:failed++
+        Write-Host "FAIL [$exe] $name" -ForegroundColor Red
+        $why | ForEach-Object { Write-Host "     $_" }
+    }
+    else { Write-Host "pass [$exe] $name" -ForegroundColor Green }
+}
+
+# install.ps1: what it registers, copies and reports.
+Test-InstallCase 'install: defaults, files and task' $true {
+    param($dir, $why)
+    $r = Invoke-Harness $dir 'install.ps1'
+    if ($r.error) { $why.Add("error: $($r.error)") }
+    if (-not (Test-AnyContains (Get-Call $r 'New-ScheduledTaskAction') "-File `"$dir\pf\ElytraGuard\elytraguard.ps1`" -GraceMinutes 10 -IntervalMinutes 5")) { $why.Add('action does not run the installed guard with 10 and 5') }
+    $triggers = Get-Call $r 'New-ScheduledTaskTrigger'
+    if (-not (Test-AnyContains $triggers '-AtStartup')) { $why.Add('no trigger at startup') }
+    if (-not (Test-AnyContains $triggers '-RepetitionInterval 00:05:00')) { $why.Add('no repeat every 5 minutes') }
+    if (-not (Test-AnyContains (Get-Call $r 'New-ScheduledTaskPrincipal') '-UserId SYSTEM')) { $why.Add('not run as SYSTEM') }
+    if (-not (Test-AnyContains (Get-Call $r 'Register-ScheduledTask') '-TaskName ElytraGuard')) { $why.Add('task ElytraGuard not registered') }
+    if (-not (Test-AnyContains (Get-Call $r 'Set-Acl') "$dir\pd\ElytraGuard")) { $why.Add('log folder permissions not set') }
+    foreach ($f in 'elytraguard.ps1', 'status.ps1') { if (-not (Test-Path "$dir\pf\ElytraGuard\$f")) { $why.Add("$f not copied") } }
+    $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
+    $reg = [array]::IndexOf($names, 'Register-ScheduledTask')
+    if ($reg -lt 0 -or [array]::IndexOf($names, 'Start-ScheduledTask') -lt $reg) { $why.Add("register/start order: $($names -join ', ')") }
+    if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
+    if (-not (Test-AnyContains $r.lines 'First run logged: {"result":"ok"}')) { $why.Add('first log line not shown') }
+}
+
+# The limits of -IntervalMinutes (1 to 60) and -GraceMinutes (1 to 120).
+foreach ($pair in @(@(1, 1), @(60, 120))) {
+    Test-InstallCase "install: -IntervalMinutes $($pair[0]) -GraceMinutes $($pair[1]) is accepted" $true {
+        param($dir, $why)
+        $r = Invoke-Harness $dir 'install.ps1' @{ IntervalMinutes = $pair[0]; GraceMinutes = $pair[1] }
+        if ($r.error) { $why.Add("error: $($r.error)") }
+        if (-not (Test-AnyContains (Get-Call $r 'New-ScheduledTaskAction') "-GraceMinutes $($pair[1]) -IntervalMinutes $($pair[0])")) { $why.Add('action has other minutes') }
+        $every = [timespan]::FromMinutes($pair[0]).ToString()
+        if (-not (Test-AnyContains (Get-Call $r 'New-ScheduledTaskTrigger') "-RepetitionInterval $every")) { $why.Add("no repeat every $every") }
+    }
+}
+# A refused value stops before anything is copied or registered. These run
+# without admin rights too, as the check comes before the script body.
+foreach ($bad in @(@{ IntervalMinutes = 0 }, @{ IntervalMinutes = 61 }, @{ GraceMinutes = 0 }, @{ GraceMinutes = 121 }, @{ IntervalMinutes = 'abc' })) {
+    $arg = @($bad.Keys)[0]
+    Test-InstallCase "install: -$arg $($bad[$arg]) is refused" $false {
+        param($dir, $why)
+        $r = Invoke-Harness $dir 'install.ps1' $bad
+        if (-not $r.error.Contains($arg)) { $why.Add("the error does not name $arg, it says '$($r.error)'") }
+        if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
+        if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
+    }
+}
+
+# What install says about the first run, also on a reinstall over an old log.
+$noLog = 'The first run has not written to the log after 60 seconds; the status may show an older check until it does.'
+$firstRun = @(
+    @{ name = 'still running while WARDOGS is open'; result = 267009; log = '{"result":"game_running"}'
+        want = @('ElytraGuard installed. First run: still running (it keeps running while WARDOGS is open)') }
+    @{ name = 'still running'; result = 267009; log = '{"result":"ok"}'; want = @('ElytraGuard installed. First run: still running') }
+    @{ name = 'not started yet'; result = 267011; log = '{"result":"ok"}'; want = @('ElytraGuard installed. First run: not started yet') }
+    @{ name = 'exited with an error'; result = 1; log = '{"result":"ok"}'; want = @('ElytraGuard installed. First run: exited with code 1') }
+    @{ name = 'never logs'; result = 0; log = ''; want = @('ElytraGuard installed. First run: finished', $noLog) }
+    @{ name = 'logs over an old line'; result = 0; log = 'NEWLINE'; old = 'OLDLINE'
+        want = @('ElytraGuard installed. First run: finished', 'First run logged: NEWLINE') }
+    @{ name = 'does not log over an old line'; result = 0; log = ''; old = 'OLDLINE'; want = @($noLog) }
+)
+foreach ($c in $firstRun) {
+    Test-InstallCase "install: first run $($c.name)" $true {
+        param($dir, $why)
+        if ($c.old) { New-Item -ItemType Directory -Force "$dir\pd\ElytraGuard" | Out-Null; Set-Content "$dir\pd\ElytraGuard\elytraguard.log" $c.old }
+        $r = Invoke-Harness $dir 'install.ps1' @{} @{ taskResult = $c.result; logLine = $c.log }
+        if ($r.error) { $why.Add("error: $($r.error)") }
+        foreach ($line in $c.want) { if ($r.lines -notcontains $line) { $why.Add("missing '$line'; got: $($r.lines -join ' | ')") } }
+        if (-not $c.log -and (Test-AnyContains $r.lines 'First run logged')) { $why.Add('reported an old line as the first run') }
+    }
+}
+
+# uninstall.ps1: what stops, what is removed, what is kept and what is reported.
+function New-InstalledFiles([string]$dir) {
+    New-Item -ItemType Directory -Force "$dir\pf\ElytraGuard\bin", "$dir\pd\ElytraGuard" | Out-Null
+    foreach ($f in 'pf\ElytraGuard\elytraguard.ps1', 'pf\ElytraGuard\status.ps1', 'pf\ElytraGuard\bin\x.dll',
+        'pd\ElytraGuard\elytraguard.log', 'pd\ElytraGuard\elytra-baseline.json') { Set-Content "$dir\$f" 'x' }
+    New-Item $igKey -Force | Out-Null
+}
+$stuck = 'WARNING: The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
+$unCases = @(
+    @{ name = 'no task: keeps the logs and the seal'; task = 'absent'; calls = @()
+        gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log', 'pd\ElytraGuard\elytra-baseline.json'); key = $true }
+    @{ name = 'running task is stopped, then removed'; task = 'running'; calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask')
+        gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log'); key = $true }
+    @{ name = 'idle task is removed'; task = 'ready'; calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask')
+        gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log'); key = $true }
+    @{ name = 'task that will not stop: warns after 30 seconds, removes anyway'; task = 'stuck'; warn = $stuck
+        calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask'); gone = @('pf\ElytraGuard'); kept = @(); key = $true }
+    @{ name = '-RemoveLogs removes the logs and the seal too'; task = 'absent'; params = @{ RemoveLogs = $true }; calls = @()
+        gone = @('pf\ElytraGuard', 'pd\ElytraGuard'); kept = @(); key = $false }
+)
+foreach ($c in $unCases) {
+    Test-InstallCase "uninstall: $($c.name)" $true {
+        param($dir, $why)
+        New-InstalledFiles $dir
+        $params = if ($c.params) { $c.params } else { @{} }
+        $r = Invoke-Harness $dir 'uninstall.ps1' $params @{ task = $c.task }
+        if ($r.error) { $why.Add("error: $($r.error)") }
+        $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
+        if (($names -join ',') -ne ($c.calls -join ',')) { $why.Add("calls '$($names -join ',')', wanted '$($c.calls -join ',')'") }
+        if ($r.lines -notcontains 'ElytraGuard removed.') { $why.Add("report: $($r.lines -join ' | ')") }
+        if ($c.warn -and $r.lines -notcontains $c.warn) { $why.Add("no warning: $($r.lines -join ' | ')") }
+        if (-not $c.warn -and (Test-AnyContains $r.lines 'WARNING')) { $why.Add('unexpected warning') }
+        foreach ($f in $c.gone) { if (Test-Path "$dir\$f") { $why.Add("$f still there") } }
+        foreach ($f in $c.kept) { if (-not (Test-Path "$dir\$f")) { $why.Add("$f was removed") } }
+        if ((Test-Path $igKey) -ne $c.key) { $why.Add("registry key present: $(Test-Path $igKey)") }
+    }
+}
+
+# A file held open (share mode None) cannot be deleted.
+$lockCases = @(
+    @{ name = "Setup's own unins file in the root is not a failure"; lock = 'unins000.dat'; error = '' }
+    @{ name = 'another locked file fails, but logs and seal still go with -RemoveLogs'; lock = 'elytraguard.ps1'
+        error = '1 file(s) stayed, e.g. elytraguard.ps1). ElytraGuard was not fully removed.'; params = @{ RemoveLogs = $true } }
+    @{ name = 'a locked unins file in a subfolder is a failure'; lock = 'bin\unins000.dat'
+        error = '1 file(s) stayed, e.g. unins000.dat). ElytraGuard was not fully removed.' }
+)
+foreach ($c in $lockCases) {
+    Test-InstallCase "uninstall: $($c.name)" $true {
+        param($dir, $why)
+        New-InstalledFiles $dir
+        $held = [IO.File]::Open("$dir\pf\ElytraGuard\$($c.lock)", 'OpenOrCreate', 'ReadWrite', 'None')
+        try {
+            $params = if ($c.params) { $c.params } else { @{} }
+            $r = Invoke-Harness $dir 'uninstall.ps1' $params
+        }
+        finally { $held.Dispose() }
+        if ($c.error) { if (-not $r.error.EndsWith($c.error)) { $why.Add("error '$($r.error)'") } }
+        elseif ($r.error) { $why.Add("error: $($r.error)") }
+        if ($c.error -and $r.lines -contains 'ElytraGuard removed.') { $why.Add('said removed') }
+        if (-not (Test-Path "$dir\pf\ElytraGuard\$($c.lock)")) { $why.Add('the locked file is gone') }
+        foreach ($f in 'elytraguard.ps1', 'status.ps1', 'bin\x.dll') {
+            if ($f -ne $c.lock -and (Test-Path "$dir\pf\ElytraGuard\$f")) { $why.Add("$f stayed too") }
+        }
+        if ($c.params -and ((Test-Path "$dir\pd\ElytraGuard") -or (Test-Path $igKey))) { $why.Add('logs or seal left behind') }
+    }
+}
+Remove-Item $igKey -Recurse -ErrorAction SilentlyContinue
 
 if ($failed) { exit 1 }
