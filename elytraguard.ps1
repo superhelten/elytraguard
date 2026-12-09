@@ -145,7 +145,7 @@ function Write-GuardLog {
         try { Move-Item $LogPath "$LogPath.1" -Force } catch { }
     }
     $Entry['time'] = (Get-Date).ToUniversalTime().ToString('o')
-    $Entry['version'] = '1.2.6'
+    $Entry['version'] = '1.2.7'
     $Entry['interval_min'] = $IntervalMinutes
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Entry | ConvertTo-Json -Compress) + "`r`n")
     # Share read/write/delete: Add-Content fails while a log shipper (e.g. a
