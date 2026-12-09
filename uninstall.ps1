@@ -36,12 +36,14 @@ $TaskName = 'ElytraGuard'
 # A run that finds the game open waits for it, for hours if need be. Stop it
 # before the task and the files go, or it outlives the removal and writes to
 # the log after the guard is gone.
-if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+$task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if ($task) {
     # A stop that fails is said so (as install.ps1 does) and not waited for: the
     # task would still be running, and 30 s of waiting would end in a warning
-    # that blames the timeout.
+    # that blames the timeout. A task that is not running (Ready, Disabled) is
+    # not stopped: that stop would fail and warn for nothing.
     $stopFailed = $false
-    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+    try { if ($task.State -in 'Running', 'Queued') { Stop-ScheduledTask -TaskName $TaskName -ErrorAction Stop } }
     catch {
         $stopFailed = $true
         Write-Warning "Could not stop the ElytraGuard task ($($_.Exception.Message)); removing it anyway."

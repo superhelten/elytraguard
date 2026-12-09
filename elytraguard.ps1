@@ -114,19 +114,29 @@ function New-GuardFolderAcl {
 # that is already there is left as it is: the guard never resets the rights
 # of a folder it did not make.
 function New-GuardFolder {
-    param([string]$Path)
+    param([string]$Path, [hashtable]$Entry)
     if (Test-Path -LiteralPath $Path) { return }
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
     # A folder that could not be locked down (the owner can only be set from an
     # elevated process) must not stop the guard: the log line and the stop
-    # matter more. It keeps the inherited rights and says so.
+    # matter more. It keeps the inherited rights and says so: in the log line
+    # when there is one (the task runs as SYSTEM, where a console warning is
+    # never seen), and as a console warning too.
     try { Set-Acl -LiteralPath $Path -AclObject (New-GuardFolderAcl) }
-    catch { Write-Warning "Could not lock down ${Path}: $($_.Exception.Message)" }
+    catch {
+        $text = "Could not lock down ${Path}: $($_.Exception.Message)"
+        Write-Warning $text
+        if ($null -ne $Entry) {
+            Add-Message $Entry $text
+            # An error stays an error; anything milder becomes a warning.
+            if ($Entry['level'] -ne 'error') { $Entry['level'] = 'warn' }
+        }
+    }
 }
 
 function Write-GuardLog {
     param([hashtable]$Entry)
-    New-GuardFolder (Split-Path $LogPath)
+    New-GuardFolder (Split-Path $LogPath) $Entry
     if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.
         try { Move-Item $LogPath "$LogPath.1" -Force } catch { }
@@ -375,8 +385,8 @@ function Set-Seal {
 }
 
 function Save-Baseline {
-    param($Footprint)
-    New-GuardFolder (Split-Path $BaselinePath)
+    param($Footprint, [hashtable]$Entry)
+    New-GuardFolder (Split-Path $BaselinePath) $Entry
     $tmp = "$BaselinePath.tmp"
     $Footprint | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding UTF8
     Move-Item $tmp $BaselinePath -Force
@@ -434,7 +444,7 @@ function Update-Footprint {
     # Accepting checks every signature afresh instead of trusting the old record.
     $new = Get-ElytraFootprint $Service $(if ($AcceptElytraChanges) { $null } else { $old })
     if (-not $old -or $AcceptElytraChanges) {
-        Save-Baseline $new
+        Save-Baseline $new $Entry
         $Entry.footprint = if ($old) { 'accepted' } else { 'recorded' }
         return
     }
@@ -446,7 +456,7 @@ function Update-Footprint {
         Add-Message $Entry ('Elytra changed: ' + ($warn -join '; '))
     }
     elseif ($changes) {
-        Save-Baseline $new
+        Save-Baseline $new $Entry
         $Entry.footprint = 'updated'
         Add-Message $Entry ('Elytra updated: ' + (@($changes | ForEach-Object { $_.text }) -join '; '))
     }

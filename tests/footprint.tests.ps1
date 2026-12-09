@@ -354,18 +354,24 @@ if ($why) {
 else { Write-Host "pass [$exe] the guard locks down the folders it makes" -ForegroundColor Green }
 
 # A folder that cannot be locked down (Set-Acl throws, e.g. not elevated) must
-# not stop the guard: the log line is still written.
+# not stop the guard: the log line is still written, and it says so as a
+# warning (the task runs as SYSTEM, where a console warning is never seen).
 $failWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-acl-fail-$PID"
 & {
     function New-GuardFolderAcl { 'THE-ACL' }
     function Set-Acl { param($LiteralPath, $AclObject) throw 'access denied' }
     $LogPath = Join-Path $failWork 'elytraguard.log'
     $script:aclFailThrew = $false
-    try { Write-GuardLog @{ result = 'idle' } 3>$null } catch { $script:aclFailThrew = $true }
+    try { Write-GuardLog @{ result = 'idle'; level = 'info' } 3>$null } catch { $script:aclFailThrew = $true }
 }
 $why = @()
 if ($aclFailThrew) { $why += 'a failing Set-Acl aborted Write-GuardLog' }
 if (-not (Test-Path -LiteralPath (Join-Path $failWork 'elytraguard.log'))) { $why += 'the log line was not written after a failing Set-Acl' }
+else {
+    $line = Get-Content -LiteralPath (Join-Path $failWork 'elytraguard.log') -Encoding UTF8 | Select-Object -Last 1 | ConvertFrom-Json
+    if ($line.level -ne 'warn') { $why += "the log line's level is '$($line.level)', expected warn" }
+    if (-not ($line.PSObject.Properties['message'] -and $line.message -like 'Could not lock down*access denied*')) { $why += "the log line's message is '$($line.PSObject.Properties['message'] | ForEach-Object Value)', expected it to start with 'Could not lock down' and give the reason" }
+}
 if (Test-Path -LiteralPath $failWork) { Remove-Item -LiteralPath $failWork -Recurse -Force }
 if ($why) {
     $failed++
@@ -614,7 +620,7 @@ $unCases = @(
         gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log', 'pd\ElytraGuard\elytra-baseline.json'); key = $true }
     @{ name = 'running task is stopped, then removed'; task = 'running'; calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask')
         gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log'); key = $true }
-    @{ name = 'idle task is removed'; task = 'ready'; calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask')
+    @{ name = 'idle task is removed'; task = 'ready'; calls = @('Unregister-ScheduledTask')
         gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log'); key = $true }
     @{ name = 'task that will not stop: warns after 30 seconds, removes anyway'; task = 'stuck'; warn = $stuck; wait = $true
         calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask'); gone = @('pf\ElytraGuard'); kept = @(); key = $true }
