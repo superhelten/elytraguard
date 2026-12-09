@@ -609,6 +609,77 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] a folder that cannot be locked down does not stop the guard" -ForegroundColor Green }
 
+# The baseline and its seal move together. A seal that cannot be written (the
+# registry is closed to us) must not leave the new baseline next to the old
+# seal: every later run would report "changed outside ElytraGuard" or "no seal"
+# and blame someone else. So the seal goes first; if it fails, the old baseline
+# and old seal stay (no .tmp left) and the error says the seal was the problem.
+# If the move then fails, the old seal is put back. The seal is held in memory.
+$sealWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-sealfail-$PID"
+[void][IO.Directory]::CreateDirectory($sealWork)
+$seal = @{ value = ''; fail = $false; failMove = $false }
+$sealRun = {
+    param($name, [bool]$hadOld, [bool]$failSeal, [bool]$failMove)
+    $BaselinePath = Join-Path $sealWork "$name.json"
+    $seal.value = ''
+    $seal.fail = $false
+    $seal.failMove = $false
+    if ($hadOld) { Save-Baseline ([pscustomobject]@{ files = @('old') }) }
+    $oldBytes = if ($hadOld) { [IO.File]::ReadAllText($BaselinePath) } else { $null }
+    $oldSeal = $seal.value
+    $seal.fail = $failSeal
+    $seal.failMove = $failMove
+    $threw = ''
+    try { Save-Baseline ([pscustomobject]@{ files = @('new') }) } catch { $threw = $_.Exception.Message }
+    @{
+        threw = $threw; problem = (Test-Baseline); tmpLeft = (Test-Path -LiteralPath "$BaselinePath.tmp")
+        exists = (Test-Path -LiteralPath $BaselinePath); sealSame = ($seal.value -eq $oldSeal)
+        bytesSame = ($hadOld -and ([IO.File]::ReadAllText($BaselinePath) -eq $oldBytes))
+    }
+}
+$sealRes = @{}
+& {
+    function New-GuardFolderAcl { 'THE-ACL' }
+    function Set-Acl { param($LiteralPath, $AclObject) }
+    function Set-Seal { param($Hash) if ($seal.fail) { throw 'Requested registry access is not allowed.' }; $seal.value = $Hash }
+    function Get-Seal { $seal.value }
+    function Remove-ItemProperty { [CmdletBinding()] param($Path, $Name) $seal.value = '' }
+    function Move-Item {
+        [CmdletBinding()] param($LiteralPath, $Destination, [switch]$Force)
+        if ($seal.failMove) { throw 'The process cannot access the file.' }
+        Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
+    }
+    $sealRes.update = & $sealRun 'update' $true $true $false
+    $sealRes.first = & $sealRun 'first' $false $true $false
+    $sealRes.move = & $sealRun 'move' $true $false $true
+    $sealRes.moveFirst = & $sealRun 'movefirst' $false $false $true
+    $sealRes.ok = & $sealRun 'ok' $true $false $false
+}
+Remove-Item -LiteralPath $sealWork -Recurse -Force
+$why = @()
+foreach ($k in 'update', 'first') {
+    $r = $sealRes[$k]
+    if ($r.threw -notlike '*seal*not allowed*') { $why += "${k}: the error is '$($r.threw)', expected it to say the seal could not be written, with the reason" }
+    if ($r.problem) { $why += "${k}: the next run would say the baseline $($r.problem)" }
+    if ($r.tmpLeft) { $why += "${k}: the .tmp baseline was left behind" }
+}
+if (-not $sealRes.update.bytesSame) { $why += 'update: the old baseline was replaced although its seal could not be written' }
+if ($sealRes.first.exists) { $why += 'first: a baseline was left with no seal' }
+foreach ($k in 'move', 'moveFirst') {
+    $r = $sealRes[$k]
+    if (-not $r.threw) { $why += "${k}: a failing move did not throw" }
+    if (-not $r.sealSame) { $why += "${k}: the seal was changed although the baseline was not moved" }
+    if ($r.problem) { $why += "${k}: the next run would say the baseline $($r.problem)" }
+}
+$ok = $sealRes.ok
+if ($ok.threw -or $ok.problem -or $ok.sealSame) { $why += "a normal save: error '$($ok.threw)', baseline $($ok.problem), seal unchanged $($ok.sealSame)" }
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] a seal that cannot be written does not leave a baseline that blames someone else" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] a seal that cannot be written does not leave a baseline that blames someone else" -ForegroundColor Green }
+
 # A junction as the log or baseline folder is not followed: SYSTEM would write
 # and rotate there, in a folder it did not choose. The log is skipped with a
 # warning and never throws (a throw would change when Elytra is stopped); the
