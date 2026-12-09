@@ -509,6 +509,79 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] the guard locks down the folders it makes" -ForegroundColor Green }
 
+# The guard's own paths are literal: '[' and ']' in a folder name (a Steam
+# library, ProgramData) are not wildcards. Without -LiteralPath, Test-Path
+# on 'a[x]b' looks for 'axb', so the log was never rotated, the baseline read as
+# deleted, and the Steam files were not found. The log, the baseline, the Steam
+# files and the game folder all sit in folders with brackets here. The seal
+# (registry) and the ACL are stand-ins.
+$litWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-literal-$PID"
+$litDir = Join-Path $litWork 'a[x]b'
+$litNew = Join-Path $litWork 'new[y]'
+$litSteam = Join-Path $litWork 'steam[1]'
+$litLib = Join-Path $litWork 'lib[2]'
+[void][IO.Directory]::CreateDirectory($litDir)
+[void][IO.Directory]::CreateDirectory((Join-Path $litSteam 'steamapps'))
+[void][IO.Directory]::CreateDirectory((Join-Path $litLib 'steamapps\common\Game[x]'))
+$litLog = Join-Path $litDir 'elytraguard.log'
+[IO.File]::WriteAllText($litLog, ('x' * 1100000))
+[IO.File]::WriteAllText((Join-Path $litSteam 'steamapps\libraryfolders.vdf'), "`"libraryfolders`" { `"0`" { `"path`" `"$($litLib.Replace('\', '\\'))`" } }")
+[IO.File]::WriteAllText((Join-Path $litLib "steamapps\appmanifest_$WardogsAppId.acf"), '"AppState" { "installdir" "Game[x]" }')
+$lit = @{ seal = '' }
+try {
+    & {
+        function New-GuardFolderAcl { 'THE-ACL' }
+        function Set-Acl { param($LiteralPath, $AclObject) }
+        function Set-Seal { param($Hash) $lit.seal = $Hash }
+        function Get-Seal { $lit.seal }
+        function Remove-ItemProperty { [CmdletBinding()] param($Path, $Name) $lit.seal = '' }
+        function Get-ItemProperty { [CmdletBinding()] param($Path, $Name) [pscustomobject]@{ InstallPath = $litSteam } }
+        $LogPath = $litLog
+        $BaselinePath = Join-Path $litDir 'elytra-baseline.json'
+        Write-GuardLog @{ result = 'idle' }
+        $lit.rotated = Test-Path -LiteralPath "$litLog.1"
+        $lit.rotatedSize = if ($lit.rotated) { (Get-Item -LiteralPath "$litLog.1").Length } else { 0 }
+        $lit.logSize = if (Test-Path -LiteralPath $litLog) { (Get-Item -LiteralPath $litLog).Length } else { -1 }
+        $LogPath = Join-Path $litNew 'elytraguard.log'
+        Write-GuardLog @{ result = 'idle' }
+        $lit.newLog = Test-Path -LiteralPath $LogPath
+        Save-Baseline ([pscustomobject]@{ dir = $litDir }) @{ level = 'info' }
+        $lit.baseline = Test-Path -LiteralPath $BaselinePath
+        $lit.tmpLeft = Test-Path -LiteralPath "$BaselinePath.tmp"
+        $lit.problem = Test-Baseline
+        $e = @{ level = 'info' }
+        Update-Footprint $e $null
+        $lit.footprint = "$($e['footprint'])"
+        $lit.wardogs = Get-WardogsDir
+        $AcceptElytraChanges = [switch]$true
+        $e = @{ level = 'info' }
+        Update-Footprint $e $null
+        $lit.accepted = "$($e['footprint'])"
+        $lit.baselineLeft = Test-Path -LiteralPath $BaselinePath
+    }
+}
+catch { $lit.error = $_.Exception.Message }
+finally {
+    if (Test-Path -LiteralPath $litWork) { Remove-Item -LiteralPath $litWork -Recurse -Force }
+}
+$why = @()
+if ($lit['error']) { $why += "error: $($lit.error)" }
+if (-not $lit['rotated']) { $why += 'the log of 1.1 MB in a folder with [ ] was not rotated' }
+elseif ($lit.rotatedSize -lt 1MB -or $lit.logSize -gt 1000 -or $lit.logSize -lt 1) { $why += "after rotation the old log is $($lit.rotatedSize) bytes and the new one $($lit.logSize)" }
+if (-not $lit['newLog']) { $why += 'no log was written in a new folder with [ ]' }
+if (-not $lit['baseline']) { $why += 'the baseline was not written in a folder with [ ]' }
+if ($lit['tmpLeft']) { $why += 'the .tmp baseline was left behind' }
+if ($lit['problem']) { $why += "Test-Baseline: the baseline $($lit.problem)" }
+if ($lit['footprint'] -ne 'changed') { $why += "reading the baseline: footprint '$($lit['footprint'])', expected 'changed' (service gone, folder still there)" }
+if ($lit['wardogs'] -ne (Join-Path $litLib 'steamapps\common\Game[x]')) { $why += "Get-WardogsDir found '$($lit['wardogs'])' in Steam folders with [ ]" }
+if ($lit['accepted'] -ne 'accepted' -or $lit['baselineLeft'] -or $lit['seal']) { $why += "accepting: footprint '$($lit['accepted'])', baseline left $($lit['baselineLeft'])" }
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] the guard's own paths are literal (brackets in a folder name)" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] the guard's own paths are literal (brackets in a folder name)" -ForegroundColor Green }
+
 # A folder that cannot be locked down (Set-Acl throws, e.g. not elevated) must
 # not stop the guard: the log line is still written, and it says so as a
 # warning (the task runs as SYSTEM, where a console warning is never seen).

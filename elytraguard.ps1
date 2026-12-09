@@ -164,9 +164,9 @@ function Write-GuardLog {
         Write-Warning "Log not written: $($_.Exception.Message)"
         return
     }
-    if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) {
+    if ((Test-Path -LiteralPath $LogPath) -and (Get-Item -LiteralPath $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.
-        try { Move-Item $LogPath "$LogPath.1" -Force } catch { }
+        try { Move-Item -LiteralPath $LogPath -Destination "$LogPath.1" -Force } catch { }
     }
     $Entry['time'] = (Get-Date).ToUniversalTime().ToString('o')
     $Entry['version'] = '1.2.6'
@@ -191,8 +191,8 @@ function Get-SteamLibraries {
 
     $libs = @($steam)
     $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
-    if (Test-Path $vdf) {
-        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) {
+    if (Test-Path -LiteralPath $vdf) {
+        foreach ($m in [regex]::Matches((Get-Content -LiteralPath $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) {
             $libs += $m.Groups[1].Value -replace '\\\\', '\'
         }
     }
@@ -202,11 +202,11 @@ function Get-SteamLibraries {
 function Get-WardogsDir {
     foreach ($lib in Get-SteamLibraries) {
         $acf = Join-Path $lib "steamapps\appmanifest_$WardogsAppId.acf"
-        if (Test-Path $acf) {
-            $m = [regex]::Match((Get-Content $acf -Raw -Encoding UTF8), '"installdir"\s+"([^"]+)"')
+        if (Test-Path -LiteralPath $acf) {
+            $m = [regex]::Match((Get-Content -LiteralPath $acf -Raw -Encoding UTF8), '"installdir"\s+"([^"]+)"')
             if ($m.Success) {
                 $dir = Join-Path $lib ("steamapps\common\" + $m.Groups[1].Value)
-                if (Test-Path $dir) { return $dir }
+                if (Test-Path -LiteralPath $dir) { return $dir }
             }
         }
     }
@@ -440,19 +440,19 @@ function Save-Baseline {
     param($Footprint, [hashtable]$Entry)
     New-GuardFolder (Split-Path $BaselinePath) $Entry
     $tmp = "$BaselinePath.tmp"
-    $Footprint | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding UTF8
-    Move-Item $tmp $BaselinePath -Force
-    Set-Seal (Get-FileHash $BaselinePath -Algorithm SHA256).Hash
+    $Footprint | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $tmp -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $BaselinePath -Force
+    Set-Seal (Get-FileHash -LiteralPath $BaselinePath -Algorithm SHA256).Hash
 }
 
 # Why the baseline can't be trusted, or '' if it can. No baseline and no seal
 # is a first run.
 function Test-Baseline {
     $seal = Get-Seal
-    $exists = Test-Path $BaselinePath
+    $exists = Test-Path -LiteralPath $BaselinePath
     if (-not $exists) { if ($seal) { return 'has been deleted' } else { return '' } }
     if (-not $seal) { return 'has no seal from ElytraGuard' }
-    if ($seal -ne (Get-FileHash $BaselinePath -Algorithm SHA256).Hash) { return 'was changed outside ElytraGuard' }
+    if ($seal -ne (Get-FileHash -LiteralPath $BaselinePath -Algorithm SHA256).Hash) { return 'was changed outside ElytraGuard' }
     ''
 }
 
@@ -472,19 +472,19 @@ function Update-Footprint {
         }
     }
     $old = $null
-    if (Test-Path $BaselinePath) {
+    if (Test-Path -LiteralPath $BaselinePath) {
         # Accepting replaces the baseline, so a damaged one mustn't block it.
-        try { $old = Get-Content $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json }
+        try { $old = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json }
         catch { if (-not $AcceptElytraChanges) { throw } }
     }
     if (-not $Service) {
         $dir = Get-Field $old 'dir'
-        if ($AcceptElytraChanges -and ((Test-Path $BaselinePath) -or (Get-Seal))) {
+        if ($AcceptElytraChanges -and ((Test-Path -LiteralPath $BaselinePath) -or (Get-Seal))) {
             # Elytra is gone; accepting that means forgetting its old setup.
             # A removal that fails throws, so the old record is never called gone.
             $removed = @()
-            if (Test-Path $BaselinePath) {
-                Remove-Item $BaselinePath -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $BaselinePath) {
+                Remove-Item -LiteralPath $BaselinePath -Force -ErrorAction Stop
                 $removed += 'file'
             }
             if (Get-Seal) {
