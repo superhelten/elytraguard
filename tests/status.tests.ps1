@@ -242,6 +242,14 @@ $cases = @(
         want = @('ElytraGuard: OK', "An admin accepted Elytra's current setup")
     }
     @{
+        # -AcceptElytraChanges without Elytra records nothing and logs no service name.
+        name = 'changes accepted without Elytra installed'
+        log  = { @((Line 1 accepted ($idle + @{ footprint = 'accepted'; service = $null }))) }
+        exit = 0
+        want = @('ElytraGuard: OK', 'An admin ran accept while Elytra was not installed; nothing was recorded')
+        not  = @('accepted Elytra')
+    }
+    @{
         name = 'empty log'
         log  = { @() }
         exit = 1
