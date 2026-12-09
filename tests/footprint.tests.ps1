@@ -704,6 +704,22 @@ foreach ($c in $unCases) {
     }
 }
 
+# A link inside the log folder is removed as the link: what it points to is not
+# followed, emptied or deleted (Windows PowerShell 5.1 recurses into junctions).
+Test-InstallCase 'uninstall: -RemoveLogs removes a link as the link, not what it points to' $true {
+    param($dir, $why)
+    New-InstalledFiles $dir
+    New-Item -ItemType Directory "$dir\victim\deep" | Out-Null
+    foreach ($f in 'victim\keep.txt', 'victim\deep\keep.txt') { Set-Content "$dir\$f" 'x' }
+    New-Item -ItemType Junction -Path "$dir\pd\ElytraGuard\link" -Target "$dir\victim" | Out-Null
+    try { $r = Invoke-Harness $dir 'uninstall.ps1' @{ RemoveLogs = $true } }
+    # Delete only the link (not recursive), so nothing behind it is touched.
+    finally { if (Test-Path "$dir\pd\ElytraGuard\link") { [IO.Directory]::Delete("$dir\pd\ElytraGuard\link") } }
+    if ($r.error) { $why.Add("error: $($r.error)") }
+    foreach ($f in 'victim\keep.txt', 'victim\deep\keep.txt') { if (-not (Test-Path "$dir\$f")) { $why.Add("$f behind the link was removed") } }
+    if (Test-Path "$dir\pd\ElytraGuard") { $why.Add('the log folder is still there') }
+}
+
 # A file held open (share mode None) cannot be deleted.
 $lockCases = @(
     @{ name = "Setup's own unins file in the root is not a failure"; lock = 'unins000.dat'; error = '' }

@@ -66,21 +66,42 @@ if ($task) {
 # far as it goes (one locked file does not stop the rest). Setup (Inno) runs this
 # script from the Program Files folder while it holds its own unins* files open
 # there, and deletes them itself afterwards, so those do not count as a failure.
-# Any other file left in the folder does.
+# Any other file left in the folder does. A link (junction or symlink) is removed
+# as the link and never followed: Get-ChildItem -Recurse in Windows PowerShell 5.1
+# goes through junctions, and what a link points to is not ours to delete.
+function Test-ElytraGuardLink($Item) { [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+
+function Get-ElytraGuardTree([string]$Path) {
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
+        $child
+        if ($child.PSIsContainer -and -not (Test-ElytraGuardLink $child)) { Get-ElytraGuardTree $child.FullName }
+    }
+}
+
 function Remove-ElytraGuardFolder([string]$Path, [switch]$SetupOwnsRoot) {
     if (-not (Test-Path $Path)) { return }
+    $rootItem = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($rootItem -and (Test-ElytraGuardLink $rootItem)) {
+        # Not recursive: only the link goes.
+        try { [IO.Directory]::Delete($Path) } catch { throw "Could not remove $Path ($($_.Exception.Message))." }
+        return
+    }
     # Each item on its own, children before parents: Remove-Item -Recurse can give
     # up on the rest of a folder after the first locked file.
-    $items = @(Get-ChildItem $Path -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+    $items = @(Get-ElytraGuardTree $Path | Sort-Object { $_.FullName.Length } -Descending)
     foreach ($item in $items) {
-        if ($item.PSIsContainer -and (Get-ChildItem $item.FullName -Force -ErrorAction SilentlyContinue)) { continue }
+        if (Test-ElytraGuardLink $item) {
+            try { if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName) } else { [IO.File]::Delete($item.FullName) } } catch { }
+            continue
+        }
+        if ($item.PSIsContainer -and (Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) { continue }
         Remove-Item $item.FullName -Force -ErrorAction SilentlyContinue
     }
-    if (-not (Get-ChildItem $Path -Force -ErrorAction SilentlyContinue)) { Remove-Item $Path -Force -ErrorAction SilentlyContinue }
+    if (-not (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) { Remove-Item $Path -Force -ErrorAction SilentlyContinue }
     if (-not (Test-Path $Path)) { return }
     $root = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
-    $left = @(Get-ChildItem $Path -Recurse -Force -File -ErrorAction SilentlyContinue |
-        Where-Object { -not ($SetupOwnsRoot -and $_.Name -like 'unins*' -and $_.Directory.FullName.TrimEnd('\', '/') -eq $root) })
+    $left = @(Get-ElytraGuardTree $Path | Where-Object { (-not $_.PSIsContainer) -or (Test-ElytraGuardLink $_) } |
+        Where-Object { -not ($SetupOwnsRoot -and $_.Name -like 'unins*' -and [IO.Path]::GetDirectoryName($_.FullName).TrimEnd('\', '/') -eq $root) })
     if ($SetupOwnsRoot -and -not $left) { return }
     $what = if ($left) { "$($left.Count) file(s) stayed, e.g. $($left[0].Name)" } else { 'the folder stayed' }
     throw "Could not remove $Path ($what)."
