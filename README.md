@@ -121,7 +121,10 @@ To get an email when one is out, open the
 [repository](https://github.com/superhelten/elytraguard), choose **Watch**,
 then **Custom**, and tick **Releases**. `status.ps1` shows the version you
 have. To update, run the new setup program or `install.ps1` from the new
-zip; your log and the record of Elytra's setup are kept.
+zip; your log and the record of Elytra's setup are kept. A new install resets
+the interval and grace period to 5 and 10 minutes, so give `-IntervalMinutes`
+and `-GraceMinutes` again if you had set other values (the setup program
+always uses 5 and 10).
 
 ## Uninstall
 
@@ -259,15 +262,18 @@ The `result` field of each log line is one of:
 | `accepted` | an admin ran `-AcceptElytraChanges` |
 | `error` | something failed, see `message` |
 
-A `stopped` line after a match also has `after_game_s`: how many seconds
-after the game closed Elytra was stopped. It is usually about 46, the 45
-seconds of waiting plus the stop itself.
+A `stopped` or `would_stop` line after a match also has `after_game_s`: how
+many seconds after the game closed Elytra was stopped (or would have been). It
+is usually about 46, the 45 seconds of waiting plus the stop itself.
 
 The `footprint` field is `recorded`, `same`, `updated`, `changed`,
-`unverified`, `accepted` or `error`. A line with `"level": "warn"` has a
-`message` saying why: a change to Elytra, or a WARDOGS install folder that
-couldn't be found, in which case the guard falls back to the known process
-names.
+`unverified`, `accepted` or `error`. A `no_service` line has no `footprint`
+when there is no record of Elytra's setup to check against. A line with
+`"level": "warn"` has a `message` saying why: a change to Elytra; a record of
+Elytra's setup that is missing, edited or unsealed (`unverified`); a check of
+Elytra that failed ("Checking Elytra for changes failed", `error`); or a
+WARDOGS install folder that couldn't be found, in which case the guard falls
+back to the known process names.
 
 ### Push alerts (optional, for Grafana Loki users)
 
@@ -298,15 +304,26 @@ never fire.
 
 ## Development
 
-The tests need no admin rights and run under Windows PowerShell 5.1 and
-PowerShell 7:
+The tests run under Windows PowerShell 5.1 and PowerShell 7. Most need no
+admin rights, but the install and uninstall checks do (in `guard.tests.ps1`
+and `footprint.tests.ps1`), as does registering the scheduled task in
+`status.tests.ps1`. Without admin rights those cases are skipped with a note;
+in CI, where the runner is admin, a missing right is a failure. The tests run
+only on Windows.
 
-- `tests\status.tests.ps1` checks the status output against sample logs.
+- `tests\status.tests.ps1` checks the status output against sample logs. A few
+  cases register a short-lived scheduled task of their own, which needs admin
+  rights.
 - `tests\guard.tests.ps1` runs the guard with `-DryRun` against real
   services and a stand-in game process, so nothing is ever stopped. It
-  refuses to run while WARDOGS is open.
+  refuses to run while WARDOGS is open. It also covers the stop and error
+  paths (`Invoke-GuardMain`, with the service cmdlets replaced by stand-ins),
+  how the guard finds the WARDOGS folder through Steam, and `uninstall.ps1`
+  (admin rights needed).
 - `tests\footprint.tests.ps1` checks which changes to Elytra's setup count
-  as an update and which as a warning.
+  as an update and which as a warning. It also runs `install.ps1` and
+  `uninstall.ps1` with the task, the folders and the registry key faked
+  (admin rights needed).
 
 The setup program is built from `installer\elytraguard.iss` with
 [Inno Setup](https://jrsoftware.org/isinfo.php) 6. Run
