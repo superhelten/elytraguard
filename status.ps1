@@ -106,7 +106,9 @@ catch {
     $err = $_
     $denied = ($err.Exception -is [UnauthorizedAccessException]) -or $err.Exception.HResult -eq -2147024891 -or
         "$($err.FullyQualifiedErrorId) $($err.Exception.Message)" -match 'AccessDenied|UnauthorizedAccess|0x80070005|denied'
-    $missing = $err.CategoryInfo.Category -eq 'ObjectNotFound' -or $err.FullyQualifiedErrorId -like '*NotFound*'
+    # The id is matched by its exact prefix, not '*NotFound*': NamedParameterNotFound
+    # (a code fault) ends the same way and is not "no such task".
+    $missing = $err.CategoryInfo.Category -eq 'ObjectNotFound' -or $err.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*'
     # A missing cmdlet is also "not found", but says nothing about the task.
     if ($missing -and $err.Exception -isnot [Management.Automation.CommandNotFoundException]) {
         $taskNote = "Scheduled task '$TaskName' was not found. Is ElytraGuard installed? An admin prompt shows it if it is."

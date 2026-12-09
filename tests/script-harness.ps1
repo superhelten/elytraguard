@@ -45,13 +45,16 @@ function Get-ScheduledTask {
     # Advanced, so -ErrorAction acts as on the real cmdlet. taskError (optional):
     # the lookup itself fails. 'notfound' is the real "no such task" error (its
     # category and id, in any language); 'nocmdlet' is a missing cmdlet, which is
-    # a CommandNotFoundException and says nothing about the task; any other text
-    # is an unrelated failure with that message (such as a stopped Task Scheduler).
+    # a CommandNotFoundException and says nothing about the task; 'badparam' is a
+    # code fault (NamedParameterNotFound, InvalidArgument: an id that ends in NotFound
+    # but says nothing about the task); any other text is an unrelated failure with
+    # that message (such as a stopped Task Scheduler).
     [CmdletBinding()] param([string]$TaskName)
     if ($global:EGT.PSObject.Properties['taskError']) {
         switch ($global:EGT.taskError) {
             'notfound' { Write-Error -Message 'No MSFT_ScheduledTask objects found with property TaskName.' -Category ObjectNotFound -ErrorId 'CmdletizationQuery_NotFound_TaskName,Get-ScheduledTask'; return }
             'nocmdlet' { & 'ElytraGuard-No-Such-Command'; return }
+            'badparam' { Write-Error -Message "A parameter cannot be found that matches parameter name 'Bogus'." -Category InvalidArgument -ErrorId 'NamedParameterNotFound,Get-ScheduledTask'; return }
             default { Write-Error $global:EGT.taskError; return }
         }
     }
