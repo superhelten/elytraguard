@@ -373,7 +373,7 @@ function Update-Footprint {
     $old = $null
     if (Test-Path $BaselinePath) {
         # Accepting replaces the baseline, so a damaged one mustn't block it.
-        try { $old = Get-Content $BaselinePath -Raw | ConvertFrom-Json }
+        try { $old = Get-Content $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json }
         catch { if (-not $AcceptElytraChanges) { throw } }
     }
     if (-not $Service) {

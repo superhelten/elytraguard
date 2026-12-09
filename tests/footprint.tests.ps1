@@ -211,6 +211,50 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] Elytra gone, folder left behind" -ForegroundColor Green }
 
+# A baseline holding non-ASCII letters in its paths, saved as UTF-8 without a
+# BOM (what PowerShell 7 writes; Windows PowerShell 5.1 writes a BOM): reading
+# it back must not garble the paths, or Elytra looks changed on every run. Also
+# with a BOM, which the guard itself writes under Windows PowerShell 5.1. Built
+# from code points, so this file's own encoding doesn't matter.
+$letters = -join [char[]](0xC6, 0xD8, 0xC5)
+foreach ($bom in $false, $true) {
+    $work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-utf8-$letters-$PID"
+    New-Item -ItemType Directory -Force (Join-Path $work 'bin') | Out-Null
+    Set-Content (Join-Path $work 'service.exe') 'not really a program'
+    Set-Content (Join-Path $work "bin\helper-$letters.dll") 'not really a library'
+    $BaselinePath = Join-Path $work 'elytra-baseline.json'
+    $StateKey = "HKCU:\Software\ElytraGuardTests\utf8-$PID"
+    $svc = [pscustomobject]@{
+        Name = 'ElytraGuardTestNoSuchService'; PathName = "`"$(Join-Path $work 'service.exe')`" --flag"
+        StartMode = 'Manual'; StartName = 'LocalSystem'; ServiceType = 'Own Process'
+    }
+    $why = @()
+    try {
+        $json = Get-ElytraFootprint $svc $null | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText($BaselinePath, $json, (New-Object Text.UTF8Encoding($bom)))
+        Set-Seal (Get-FileHash $BaselinePath -Algorithm SHA256).Hash
+        $bytes = [IO.File]::ReadAllBytes($BaselinePath)
+        $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        if ($hasBom -ne $bom) { $why += "test file has BOM $hasBom, expected $bom" }
+        if (-not (@($bytes | Where-Object { $_ -gt 127 }).Count)) { $why += 'test baseline holds only ASCII' }
+        $e = @{ level = 'info' }
+        Update-Footprint $e $svc
+        if ($e['footprint'] -ne 'same') { $why += "footprint '$($e['footprint'])', expected 'same': $($e['message'])" }
+        if ($e.level -ne 'info') { $why += "level '$($e.level)'" }
+    }
+    finally {
+        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $StateKey -Recurse -ErrorAction SilentlyContinue
+    }
+    $label = "baseline with non-ASCII paths, $(if ($bom) { 'with' } else { 'without' }) BOM"
+    if ($why) {
+        $failed++
+        Write-Host "FAIL [$exe] $label" -ForegroundColor Red
+        $why | ForEach-Object { Write-Host "     $_" }
+    }
+    else { Write-Host "pass [$exe] $label" -ForegroundColor Green }
+}
+
 # Only a valid signature counts: a certificate Windows doesn't trust, or a
 # signed file changed afterwards, reads as not signed.
 $work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-signer-$PID"
