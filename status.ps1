@@ -72,6 +72,8 @@ function Read-LogLines([string]$Path, [int]$Tail) {
         return @()
     }
     $script:rawLines += @($raw | Where-Object { "$_".Trim() }).Count
+    # A full tail means the file may hold more: the count is then not its size.
+    if ($raw.Count -ge $Tail) { $script:rawCapped = $true }
     @($raw | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
         Where-Object { $_ -and $_.time } |
         ForEach-Object { $_ | Add-Member -NotePropertyName when -NotePropertyValue ([datetime]$_.time).ToLocalTime() -PassThru })
@@ -140,6 +142,7 @@ if (-not (Test-Path -LiteralPath $LogPath)) {
 else {
     $unreadable = @()
     $rawLines = 0
+    $rawCapped = $false
     $lines = @(Read-LogLines $LogPath 200)
     # Right after a rotation the guard's log holds only a few lines; what came
     # just before them is in <log>.1. Put it in front, so $lines[-1] stays the newest.
@@ -150,7 +153,9 @@ else {
     # An unreadable log is a problem, never an empty one.
     $problems += $unreadable
     if (-not $lines -and -not $unreadable -and $rawLines) {
-        $problems += "The log at $LogPath has $(Format-Count $rawLines 'line'), none readable as guard entries."
+        # Only the tail was read: say so, rather than give its size as the log's.
+        $problems += if ($rawCapped) { "None of the last $(Format-Count $rawLines 'line') of the log at $LogPath are readable as guard entries." }
+            else { "The log at $LogPath has $(Format-Count $rawLines 'line'), none readable as guard entries." }
     }
     elseif (-not $lines -and -not $unreadable) {
         $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet.' }

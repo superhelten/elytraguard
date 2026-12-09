@@ -465,6 +465,23 @@ $cases = @(
         not  = @('is empty', 'Exception')
     }
     @{
+        # status.ps1 reads only the last 200 lines; that count is not the size of the log.
+        name = 'a long log with no line that parses does not give its tail as its size'
+        log  = { 1..250 | ForEach-Object { "not json, line $_" } }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'None of the last 200 lines of the log at', 'readable as guard entries')
+        not  = @('250 lines', 'has 200 lines', '200 lines, none', 'is empty', 'Exception')
+    }
+    @{
+        # 3 lines here, then (none of them parsed) the newest 200 of the 250 in the rotated log: 203 read, more exist.
+        name = 'a short log and a long rotated log with no line that parses'
+        log  = { 1..3 | ForEach-Object { "not json, line $_" } }
+        log1 = { 1..250 | ForEach-Object { "not json, old line $_" } }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'None of the last 203 lines of the log at', 'readable as guard entries')
+        not  = @('has 203 lines', 'has 3 lines', '253 lines', 'is empty', 'Exception')
+    }
+    @{
         name = 'missing log'
         log  = $null
         exit = 1
