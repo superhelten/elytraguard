@@ -61,8 +61,16 @@ function Format-Count([int]$n, [string]$word) {
 
 # The last $Tail lines of a log file that parse as guard entries, oldest first.
 # The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
+# A file that cannot be read adds to $script:unreadable (a read error is not an
+# empty log); the lines it did hold, parsed or not, are counted in $script:rawLines.
 function Read-LogLines([string]$Path, [int]$Tail) {
-    @(Get-Content -LiteralPath $Path -Tail $Tail -Encoding UTF8 | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+    try { $raw = @(Get-Content -LiteralPath $Path -Tail $Tail -Encoding UTF8 -ErrorAction Stop) }
+    catch {
+        $script:unreadable += "The log at $Path could not be read: $($_.Exception.Message)"
+        return @()
+    }
+    $script:rawLines += @($raw | Where-Object { "$_".Trim() }).Count
+    @($raw | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
         Where-Object { $_ -and $_.time } |
         ForEach-Object { $_ | Add-Member -NotePropertyName when -NotePropertyValue ([datetime]$_.time).ToLocalTime() -PassThru })
 }
@@ -128,13 +136,21 @@ if (-not (Test-Path -LiteralPath $LogPath)) {
         else { "No log at $LogPath. Is ElytraGuard installed?" }
 }
 else {
+    $unreadable = @()
+    $rawLines = 0
     $lines = @(Read-LogLines $LogPath 200)
     # Right after a rotation the guard's log holds only a few lines; what came
     # just before them is in <log>.1. Put it in front, so $lines[-1] stays the newest.
-    if ($lines.Count -lt 200 -and (Test-Path -LiteralPath "$LogPath.1")) {
+    # (Not when the log itself could not be read: .1 would only show stale lines.)
+    if ($lines.Count -lt 200 -and -not $unreadable -and (Test-Path -LiteralPath "$LogPath.1")) {
         $lines = @(Read-LogLines "$LogPath.1" (200 - $lines.Count)) + $lines
     }
-    if (-not $lines) {
+    # An unreadable log is a problem, never an empty one.
+    $problems += $unreadable
+    if (-not $lines -and -not $unreadable -and $rawLines) {
+        $problems += "The log at $LogPath has $(Format-Count $rawLines 'line'), none readable as guard entries."
+    }
+    elseif (-not $lines -and -not $unreadable) {
         $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet.' }
             elseif ($ran) { 'The log is empty, although the task has run. Did the guard fail before it wrote a line? Run it by hand to see the error.' }
             else { 'The log is empty; the guard has not run yet.' }
