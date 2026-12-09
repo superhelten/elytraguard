@@ -279,7 +279,9 @@ function Unregister-ScheduledTask { param($TaskName, $Confirm, $ErrorAction) Add
 # The registry key is never touched: HKLM paths are only noted, the rest is real.
 function Test-Path { [CmdletBinding()] param($Path, $LiteralPath) $p = if ($LiteralPath) { $LiteralPath } else { $Path }; if ($p -like 'HKLM:*') { return $true }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
 function Remove-Item { [CmdletBinding()] param($Path, $LiteralPath, [switch]$Recurse, [switch]$Force) $p = if ($LiteralPath) { $LiteralPath } else { $Path }; if ($p -like 'HKLM:*') { Add-Content $Calls 'key'; return }; Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters }
-foreach ($n in 'Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'Test-Path', 'Remove-Item') {
+# The event log source's key (HKLM) reads as there, so Remove-EventLog would run: this only notes it, apart from the calls.
+function Remove-EventLog { Add-Content "$Calls.events" 'Remove-EventLog' }
+foreach ($n in 'Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'Test-Path', 'Remove-Item', 'Remove-EventLog') {
     if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
 }
 & $Uninstall -RemoveLogs:$RemoveLogs
@@ -354,6 +356,103 @@ foreach ($exe in $hosts) {
             if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
         }
         else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
+    }
+}
+
+# Application event log (Write-GuardLog -> Write-GuardEvent). A wrapper dot-sources
+# the guard, points the log into a temp folder and replaces the two functions
+# that touch the event log (Test-GuardEventSource, Write-GuardEventEntry) with
+# ones that only note what they were given, so no real event is ever written
+# (that needs the source registered, and so admin rights). It runs
+# Write-GuardLog once and prints what happened.
+$eventWrapper = Join-Path $work 'event-wrapper.ps1'
+Set-Content $eventWrapper @'
+param($Guard, $Log, $Level, [switch]$SourceMissing, [switch]$EventThrows, [switch]$LongMessage, [switch]$Dry)
+$ErrorActionPreference = 'Stop'
+. $Guard
+$LogPath = $Log
+$DryRun = $Dry.IsPresent
+New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
+$global:noted = @()
+function Test-GuardEventSource { -not $SourceMissing }
+function Write-GuardEventEntry {
+    param([string]$Type, [int]$Id, [string]$Message)
+    if ($EventThrows) { throw 'the event log is full' }
+    $global:noted += "$Type|$Id|$Message"
+}
+if ((Get-Command Write-GuardEventEntry).CommandType -ne 'Function') { throw 'Write-GuardEventEntry is not the stand-in' }
+$entry = @{ level = $Level; result = 'would_stop'; message = $(if ($LongMessage) { 'x' * 5000 } else { 'start type changed' }) }
+$threw = ''
+try { Write-GuardLog $entry 3>&1 | Out-Null } catch { $threw = $_.Exception.Message }
+"threw=$threw"
+"events=$($global:noted.Count)"
+foreach ($e in $global:noted) { "event=$e" }
+"logline=$(if (Test-Path -LiteralPath $Log -PathType Leaf) { @(Get-Content -LiteralPath $Log).Count } else { 0 })"
+'end'
+'@
+$eventCases = @(
+    @{ name = 'a warning is written to the event log'; level = 'warn'; events = @('Warning|1001|would_stop: start type changed'); logline = 1 }
+    @{ name = 'an error is written to the event log'; level = 'error'; events = @('Error|1002|would_stop: start type changed'); logline = 1 }
+    @{ name = 'an info line is not written to the event log'; level = 'info'; events = @(); logline = 1 }
+    @{ name = 'no event without the source, and no throw'; level = 'warn'; missing = $true; events = @(); logline = 1 }
+    @{ name = 'a dry run writes no event'; level = 'warn'; dry = $true; events = @(); logline = 1 }
+    @{ name = 'an event that cannot be written does not stop Write-GuardLog or the file log'; level = 'error'; eventThrows = $true; events = @(); logline = 1 }
+    @{ name = 'a long message is cut to 2000 characters'; level = 'warn'; long = $true; cut = 2000; events = @('Warning|1001|would_stop: '); logline = 1 }
+    @{ name = 'the event is also written when the log folder is a link, which skips the file log'; level = 'warn'; link = $true; events = @('Warning|1001|would_stop: start type changed'); logline = 0 }
+    @{ name = 'the event is also written when the file log fails, which still throws as before'; level = 'error'; logIsFolder = $true; throws = $true; events = @('Error|1002|would_stop: start type changed'); logline = 0 }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $eventCases) {
+        $dir = Join-Path $work "event-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+        $target = Join-Path $dir 'real'
+        $log = Join-Path $dir 'logs\elytraguard.log'
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        if ($case.link) {
+            New-Item -ItemType Directory -Force $target | Out-Null
+            New-Item -ItemType Junction -Path (Join-Path $dir 'logs') -Target $target | Out-Null
+        }
+        if ($case.logIsFolder) { New-Item -ItemType Directory -Force $log | Out-Null }
+        $extra = @()
+        if ($case.missing) { $extra += '-SourceMissing' }
+        if ($case.dry) { $extra += '-Dry' }
+        if ($case.eventThrows) { $extra += '-EventThrows' }
+        if ($case.long) { $extra += '-LongMessage' }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $eventWrapper -Guard $guard -Log $log -Level $case.level @extra 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = 'Stop'
+            # Only the link goes, not what it points to.
+            if ($case.link) { [IO.Directory]::Delete((Join-Path $dir 'logs')) }
+            Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $got = @([regex]::Matches($out, '(?m)^event=(.*?)\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $why = @()
+        if ($code -ne 0) { $why += "exit $code, expected 0" }
+        if ($out -notmatch '(?m)^end\s*$') { $why += 'the wrapper did not finish' }
+        $threw = if ($out -match '(?m)^threw=(.*?)\r?$') { $Matches[1] } else { '?' }
+        if ($case.throws -and -not $threw) { $why += 'Write-GuardLog did not throw, as it did before' }
+        if (-not $case.throws -and $threw) { $why += "Write-GuardLog threw: $threw" }
+        $count = if ($out -match '(?m)^events=(\d+)') { [int]$Matches[1] } else { -1 }
+        if ($count -ne $case.events.Count) { $why += "$count events, expected $($case.events.Count)" }
+        elseif ($case.events.Count -eq 1) {
+            if ($case.cut) {
+                # The text after "Warning|1001|would_stop: " is cut so that the whole message is 2000 characters.
+                $text = $got[0].Substring($got[0].IndexOf('|', $got[0].IndexOf('|') + 1) + 1)
+                if (-not $got[0].StartsWith($case.events[0]) -or $text.Length -ne $case.cut) { $why += "event message is $($text.Length) characters, expected $($case.cut)" }
+            }
+            elseif ($got[0] -ne $case.events[0]) { $why += "event '$($got[0])', expected '$($case.events[0])'" }
+        }
+        if ($out -match '(?m)^logline=(\d+)' -and [int]$Matches[1] -ne $case.logline) { $why += "$($Matches[1]) log lines, expected $($case.logline)" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] event log: $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] event log: $($case.name)" -ForegroundColor Green }
     }
 }
 
@@ -579,6 +678,8 @@ function Get-CimInstance {
 }
 # Never read Steam: with no -GameDir the real lookup could find a real WARDOGS folder.
 function Get-WardogsDir { $null }
+# Never write to the real Application log: a machine with ElytraGuard installed has the source.
+function Test-GuardEventSource { $false }
 function Stop-Service {
     [CmdletBinding()] param($Name, [switch]$Force, [switch]$NoWait)
     Add-Content $Calls "stop $Name force=$($Force.IsPresent) nowait=$($NoWait.IsPresent)"
@@ -597,7 +698,7 @@ function Get-Service {
     }.GetNewClosure())
     $o
 }
-foreach ($n in 'Get-ElytraService', 'Update-Footprint', 'Get-CimInstance', 'Get-WardogsDir', 'Stop-Service', 'Get-Service') {
+foreach ($n in 'Get-ElytraService', 'Update-Footprint', 'Get-CimInstance', 'Get-WardogsDir', 'Test-GuardEventSource', 'Stop-Service', 'Get-Service') {
     if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
 }
 Invoke-GuardMain

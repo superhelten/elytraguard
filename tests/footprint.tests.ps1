@@ -744,10 +744,10 @@ function Invoke-Harness([string]$dir, [string]$target, [hashtable]$params = @{},
     foreach ($k in $scenario.Keys) { $s[$k] = $scenario[$k] }
     $s | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
     & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'script-harness.ps1') "$dir\scenario.json" | Out-Null
-    if (-not (Test-Path "$dir\result.json")) { return [pscustomobject]@{ lines = @(); calls = @(); error = 'the harness wrote no result'; clock = -1.0 } }
+    if (-not (Test-Path "$dir\result.json")) { return [pscustomobject]@{ lines = @(); calls = @(); events = @(); error = 'the harness wrote no result'; clock = -1.0 } }
     $r = Get-Content "$dir\result.json" -Raw | ConvertFrom-Json
     # clock: seconds the fake clock moved, i.e. how long the script waited.
-    [pscustomobject]@{ lines = @($r.lines); calls = @($r.calls); error = "$($r.error)"; clock = [double]$r.clock }
+    [pscustomobject]@{ lines = @($r.lines); calls = @($r.calls); events = @($r.events); error = "$($r.error)"; clock = [double]$r.clock }
 }
 function Get-Call($r, [string]$name) { @($r.calls | Where-Object { $_.StartsWith($name) }) }
 function Test-AnyContains($list, [string]$part) { @($list | Where-Object { $_.Contains($part) }).Count -gt 0 }
@@ -796,6 +796,29 @@ Test-InstallCase 'install: defaults, files and task' $true {
     if ($reg -lt 0 -or [array]::IndexOf($names, 'Start-ScheduledTask') -lt $reg) { $why.Add("register/start order: $($names -join ', ')") }
     if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
     if (-not (Test-AnyContains $r.lines 'First run logged: {"result":"ok"}')) { $why.Add('first log line not shown') }
+}
+
+# The Application event log source: registered once, not again when it is there,
+# and a failure to register is a warning, not the end of the install. The
+# harness only records the calls (in $r.events, apart from $r.calls).
+$registerSource = 'New-EventLog -LogName Application -Source ElytraGuard'
+foreach ($c in @(
+        @{ name = 'registers the event log source once'; scenario = @{}; events = @($registerSource) }
+        @{ name = 'leaves an event log source that is there'; scenario = @{ eventSource = 'present' }; events = @() }
+        @{ name = 'goes on when the event log source cannot be registered'; scenario = @{ eventError = 'access denied' }; events = @($registerSource)
+            warn = 'WARNING: Could not register the event log source ElytraGuard (access denied); warnings and errors will only be in the log file.' }
+    )) {
+    Test-InstallCase "install: $($c.name)" $true {
+        param($dir, $why)
+        $r = Invoke-Harness $dir 'install.ps1' @{} $c.scenario
+        if ($r.error) { $why.Add("error: $($r.error)") }
+        if (($r.events -join ' ; ') -ne ($c.events -join ' ; ')) { $why.Add("event source calls '$($r.events -join ' ; ')', wanted '$($c.events -join ' ; ')'") }
+        if ($c['warn'] -and $r.lines -notcontains $c['warn']) { $why.Add("no warning: $($r.lines -join ' | ')") }
+        if (-not $c['warn'] -and (Test-AnyContains $r.lines 'WARNING')) { $why.Add("unexpected warning: $($r.lines -join ' | ')") }
+        # The install is not cut short: the task is registered and the report is made.
+        if (-not (Test-AnyContains (Get-Call $r 'Register-ScheduledTask') '-TaskName ElytraGuard')) { $why.Add('task ElytraGuard not registered') }
+        if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
+    }
 }
 
 # A log folder that already exists is used only if Administrators or SYSTEM own
@@ -981,6 +1004,30 @@ foreach ($c in $unCases) {
         foreach ($f in $c.gone) { if (Test-Path "$dir\$f") { $why.Add("$f still there") } }
         foreach ($f in $c.kept) { if (-not (Test-Path "$dir\$f")) { $why.Add("$f was removed") } }
         if ((Test-Path $igKey) -ne $c.key) { $why.Add("registry key present: $(Test-Path $igKey)") }
+    }
+}
+
+# The Application event log source goes with the install, also without
+# -RemoveLogs (it is a registration, not a log); not there is fine, and a failure
+# is reported like the other failed removals, after the rest has been removed.
+foreach ($c in @(
+        @{ name = 'removes the event log source'; scenario = @{ eventSource = 'present' }; events = @('Remove-EventLog -Source ElytraGuard') }
+        @{ name = 'an event log source that is not there is fine'; scenario = @{}; events = @() }
+        @{ name = 'a failed event log source removal is reported'; scenario = @{ eventSource = 'present'; eventError = 'access denied' }
+            events = @('Remove-EventLog -Source ElytraGuard'); error = 'Could not remove the event log source ElytraGuard (access denied). ElytraGuard was not fully removed.' }
+    )) {
+    Test-InstallCase "uninstall: $($c.name)" $true {
+        param($dir, $why)
+        New-InstalledFiles $dir
+        $r = Invoke-Harness $dir 'uninstall.ps1' @{} $c.scenario
+        if (($r.events -join ' ; ') -ne ($c.events -join ' ; ')) { $why.Add("event source calls '$($r.events -join ' ; ')', wanted '$($c.events -join ' ; ')'") }
+        if ($c['error']) {
+            if ($r.error -ne $c['error']) { $why.Add("error '$($r.error)'") }
+            if ($r.lines -contains 'ElytraGuard removed.') { $why.Add('said removed') }
+        }
+        elseif ($r.error) { $why.Add("error: $($r.error)") }
+        # The rest is removed whatever happens to the source.
+        if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('the program folder is still there') }
     }
 }
 

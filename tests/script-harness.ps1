@@ -23,6 +23,7 @@ $global:now = [datetime]::Now
 $global:stopped = $false
 $global:polls = 0
 $global:refused = New-Object System.Collections.Generic.List[string]
+$global:events = New-Object System.Collections.Generic.List[string]
 $global:clockStart = $global:now
 
 function Add-Call($name, $a) { $global:calls.Add((@($name) + @($a | ForEach-Object { "$_" })) -join ' ') }
@@ -99,6 +100,18 @@ function Start-ScheduledTask {
     Add-Call 'Start-ScheduledTask' $args
     if ($global:EGT.logLine) { Add-Content -Path (Join-Path $env:ProgramData 'ElytraGuard\elytraguard.log') -Value $global:EGT.logLine }
 }
+# The event log source: these only record, in their own list, so the call lists
+# of the other cases stay as they are. eventError (optional) is the text of a
+# failure.
+$global:EventSourceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\ElytraGuard'
+function New-EventLog {
+    $global:events.Add((@('New-EventLog') + @($args | ForEach-Object { "$_" })) -join ' ')
+    if ($global:EGT.PSObject.Properties['eventError']) { throw $global:EGT.eventError }
+}
+function Remove-EventLog {
+    $global:events.Add((@('Remove-EventLog') + @($args | ForEach-Object { "$_" })) -join ' ')
+    if ($global:EGT.PSObject.Properties['eventError']) { throw $global:EGT.eventError }
+}
 # Only reached if the script wrongly takes the "ask for admin" path.
 function Start-Process { Add-Call 'Start-Process' $args; throw 'blocked: the script tried to start an elevated process' }
 
@@ -107,6 +120,8 @@ function Test-Path {
     [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath)
     if ($LiteralPath) { $Path = $LiteralPath }
     if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
+    # The event log source's key: present or not as the scenario says (eventSource), never read.
+    if ($Path -eq $global:EventSourceKey) { return [bool]($global:EGT.PSObject.Properties['eventSource'] -and $global:EGT.eventSource -eq 'present') }
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
 # Deleting is the one thing here that could hurt, so the shadow refuses (throws
@@ -136,7 +151,7 @@ function Remove-Item {
     Microsoft.PowerShell.Management\Remove-Item -LiteralPath $Path -Recurse:$Recurse -Force:$Force
 }
 
-$result = [ordered]@{ lines = @(); calls = @(); error = ''; clock = 0 }
+$result = [ordered]@{ lines = @(); calls = @(); events = @(); error = ''; clock = 0 }
 try {
     $params = @{}
     foreach ($p in $EGT.params.PSObject.Properties) { $params[$p.Name] = $p.Value }
@@ -149,6 +164,7 @@ catch { $result.error = $_.Exception.Message }
 if ($global:refused.Count) { $result.error = $global:refused[0] }
 $result.lines = @($global:lines)
 $result.calls = @($global:calls)
+$result.events = @($global:events)
 # How far the fake clock moved: Start-Sleep adds to it, nothing else does.
 $result.clock = ($global:now - $global:clockStart).TotalSeconds
 $result | ConvertTo-Json -Depth 4 | Set-Content $EGT.result

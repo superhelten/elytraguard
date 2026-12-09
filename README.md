@@ -80,6 +80,8 @@ Either way, the installer:
 - creates the log folder `C:\ProgramData\ElytraGuard`. Users can read it,
   but only SYSTEM and Administrators can write to it;
 - registers the `ElytraGuard` scheduled task.
+- registers the `ElytraGuard` event log source, so warnings and errors reach
+  the Application log.
 
 ## Is it working?
 
@@ -140,7 +142,8 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1               # keeps t
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -RemoveLogs   # also removes the record of Elytra's setup
 ```
 
-Elytra and WARDOGS are not touched.
+The uninstall removes the event log source too; events already written stay in
+the Application log. Elytra and WARDOGS are not touched.
 
 ## FAQ
 
@@ -193,6 +196,9 @@ changes it). On each run:
 Every run appends one JSON line to
 `C:\ProgramData\ElytraGuard\elytraguard.log`, which rotates at 1 MB. A run
 that is waiting for the game adds a `game_running` line every 5 minutes.
+
+Warnings and errors also appear in Event Viewer > Windows Logs > Application,
+source `ElytraGuard` (event ID 1001 for a warning, 1002 for an error).
 
 ## Watching Elytra for changes
 
