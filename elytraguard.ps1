@@ -210,6 +210,9 @@ function Write-GuardLogFile {
         Write-Warning "Log not written: $($_.Exception.Message)"
         return "log not written: $(Split-Path $LogPath) is a link"
     }
+    # The entry is reused for the later lines of one run: a failed rotation is
+    # noted on the line it failed on, and on no line after it.
+    $Entry.Remove('log_rotate')
     if ((Test-Path -LiteralPath $LogPath) -and (Get-Item -LiteralPath $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead. The line
         # says so, or a log that is held for good grows unseen.

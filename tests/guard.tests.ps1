@@ -536,6 +536,76 @@ foreach ($exe in $hosts) {
     }
 }
 
+# A failed rotation is noted in the line it fails on, not in the lines after it:
+# the entry is reused for the heartbeat lines of one run. A wrapper shadows
+# Move-Item (it fails when the case says so, else it moves) and writes one
+# entry several times. The wrapper reads the log back itself: an oversized log
+# holds a filler of zero bytes before the first JSON line.
+$rotWrapper = Join-Path $work 'rotate-wrapper.ps1'
+Set-Content $rotWrapper @'
+param($Guard, $Log)
+$ErrorActionPreference = 'Stop'
+. $Guard
+$LogPath = $Log
+New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
+$global:failMove = $true
+function Move-Item {
+    param([string]$LiteralPath, [string]$Destination, [switch]$Force)
+    $global:moves++
+    if ($global:failMove) { throw 'sharing violation' }
+    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
+}
+if ((Get-Command Move-Item).CommandType -ne 'Function') { throw 'Move-Item is not the stand-in' }
+function Last-Note {
+    $line = @(Get-Content $Log | Where-Object { $_ -like '*{*' })[-1]
+    $json = $line.Substring($line.IndexOf('{')) | ConvertFrom-Json
+    if ($json.PSObject.Properties['log_rotate']) { 'note' } else { 'none' }
+}
+function Fill { [IO.File]::WriteAllBytes($Log, (New-Object byte[] (1MB + 1))) }
+$entry = @{ level = 'info'; result = 'idle' }
+$global:moves = 0
+Fill; Write-GuardLog $entry; "failed=$(Last-Note)"
+# The move works now: the next line rotates and carries no note.
+$global:failMove = $false
+Fill; Write-GuardLog $entry; "worked=$(Last-Note)"
+# A failed rotation, then the log shrinks on its own (a shipper, an admin): no rotation is tried, so no note.
+$global:failMove = $true
+Fill; Write-GuardLog $entry; "failedagain=$(Last-Note)"
+[IO.File]::WriteAllBytes($Log, [byte[]]@())
+$global:moves = 0
+Write-GuardLog $entry; "shrunk=$(Last-Note)"; "movesaftershrink=$($global:moves)"
+'end'
+'@
+$rotCases = @(
+    @{ key = 'failed'; want = 'note'; name = 'a failed rotation is noted in its line' }
+    @{ key = 'worked'; want = 'none'; name = 'a later rotation that works carries no note' }
+    @{ key = 'failedagain'; want = 'note'; name = 'a second failed rotation is noted again' }
+    @{ key = 'shrunk'; want = 'none'; name = 'a log that shrank on its own carries no note from before' }
+    @{ key = 'movesaftershrink'; want = '0'; name = 'no rotation is tried on a small log' }
+)
+foreach ($exe in $hosts) {
+    $log = Join-Path $work "rotate-$([guid]::NewGuid().ToString('N').Substring(0, 8))\elytraguard.log"
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $rotWrapper -Guard $guard -Log $log 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = 'Stop' }
+    foreach ($case in $rotCases) {
+        $why = @()
+        if ($code -ne 0 -or $out -notmatch '(?m)^end\s*$') { $why += "exit $code, the wrapper did not finish" }
+        $got = if ($out -match "(?m)^$($case.key)=(\S*)") { $Matches[1] } else { '?' }
+        if ($got -ne $case.want) { $why += "$($case.key) is '$got', expected '$($case.want)'" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] rotation note: $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] rotation note: $($case.name)" -ForegroundColor Green }
+    }
+}
+
 # Steam discovery (elytraguard.ps1: Get-SteamLibraries, Get-WardogsDir). Each
 # case runs in its own process under both hosts: a wrapper dot-sources the
 # guard (which defines the functions and runs nothing) and calls one of them.
