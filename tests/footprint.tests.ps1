@@ -720,6 +720,27 @@ Test-InstallCase 'uninstall: -RemoveLogs removes a link as the link, not what it
     if (Test-Path "$dir\pd\ElytraGuard") { $why.Add('the log folder is still there') }
 }
 
+# The log folder itself is a link: it is removed as the link (uninstall.ps1:83-88),
+# not followed. Without that, Get-ChildItem would list the target and -RemoveLogs
+# would delete its content.
+Test-InstallCase 'uninstall: -RemoveLogs on a log folder that is itself a link leaves the target' $true {
+    param($dir, $why)
+    New-InstalledFiles $dir
+    [IO.Directory]::Delete("$dir\pd\ElytraGuard", $true)
+    New-Item -ItemType Directory "$dir\victim\deep" | Out-Null
+    foreach ($f in 'victim\keep.txt', 'victim\deep\keep.txt') { Set-Content "$dir\$f" 'x' }
+    New-Item -ItemType Junction -Path "$dir\pd\ElytraGuard" -Target "$dir\victim" | Out-Null
+    try {
+        $r = Invoke-Harness $dir 'uninstall.ps1' @{ RemoveLogs = $true }
+        $linkLeft = Test-Path "$dir\pd\ElytraGuard"
+    }
+    # Delete only the link (not recursive), so nothing behind it is touched.
+    finally { if (Test-Path "$dir\pd\ElytraGuard") { [IO.Directory]::Delete("$dir\pd\ElytraGuard") } }
+    if ($r.error) { $why.Add("error: $($r.error)") }
+    foreach ($f in 'victim\keep.txt', 'victim\deep\keep.txt') { if (-not (Test-Path "$dir\$f")) { $why.Add("$f behind the link was removed") } }
+    if ($linkLeft) { $why.Add('the link itself is still there') }
+}
+
 # A file held open (share mode None) cannot be deleted.
 $lockCases = @(
     @{ name = "Setup's own unins file in the root is not a failure"; lock = 'unins000.dat'; error = '' }
