@@ -43,6 +43,9 @@ $playing = @{ service_state = 'Running'; game_running = $true; game_dir_found = 
 $waiting = @{ service_state = 'Running'; game_running = $false; game_dir_found = $true; uptime_min = 3 }
 $stopped = @{ service_state = 'Stopped'; game_running = $false; game_dir_found = $true; uptime_min = 59.5 }
 $idle = @{ service_state = 'Stopped' }
+# Built from code points: this file is read as ANSI by Windows PowerShell 5.1 (no BOM).
+$eAcute = [string][char]0xE9
+$aTilde = [string][char]0xC3
 
 $cases = @(
     @{
@@ -110,6 +113,21 @@ $cases = @(
         log  = { @((Line 1 error @{ level = 'error'; message = 'Access is denied'; service_state = 'Running' })) }
         exit = 1
         want = @('ElytraGuard: NOT OK', '1 error in the last hour', 'Error: Access is denied')
+    }
+    @{
+        # The guard writes UTF-8 without a BOM; Windows PowerShell 5.1 reads a
+        # file without -Encoding as ANSI, which turns the e-acute into two other characters.
+        name = 'a non-ASCII error message is shown unchanged'
+        log  = { @((Line 1 error @{ level = 'error'; message = "Caf${eAcute} not found"; service_state = 'Running' })) }
+        exit = 1
+        want = @('1 error in the last hour', "Error: Caf${eAcute} not found")
+        not  = @("Caf${aTilde}")
+    }
+    @{
+        name = 'a non-ASCII warning is shown unchanged in the problem list'
+        log  = { @((Line 1 game_running ($playing + @{ level = 'warn'; message = "Caf${eAcute} not found" }))) }
+        exit = 1
+        want = @("1 warning in the last hour. Latest: Caf${eAcute} not found")
     }
     @{
         name = 'Elytra not installed'
@@ -210,7 +228,12 @@ foreach ($exe in $hosts) {
         # empty log @() into $null, and the 'empty log' case needs the file.)
         $lines = $case.log
         if ($lines -is [scriptblock]) { $lines = @(& $lines) }
-        if ($null -ne $lines) { Set-Content -Path $log -Value $lines -Encoding UTF8 }
+        # Written as the guard writes it: UTF-8 without a BOM, CRLF after each line.
+        # (Set-Content -Encoding UTF8 adds a BOM in 5.1, which hides the bug.)
+        if ($null -ne $lines) {
+            $text = (@($lines) | ForEach-Object { "$_`r`n" }) -join ''
+            [IO.File]::WriteAllBytes($log, [Text.UTF8Encoding]::new($false).GetBytes($text))
+        }
         $svc = if ($case.service) { $case.service } else { $noService }
 
         # A case with 'task' gets a real scheduled task in that state, under a

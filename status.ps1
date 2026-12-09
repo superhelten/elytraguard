@@ -80,7 +80,8 @@ if (-not (Test-Path $LogPath)) {
     $problems += "No log at $LogPath. Is ElytraGuard installed?"
 }
 else {
-    $lines = @(Get-Content $LogPath -Tail 200 | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+    # The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
+    $lines = @(Get-Content $LogPath -Tail 200 -Encoding UTF8 | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
         Where-Object { $_ -and $_.time } |
         ForEach-Object { $_ | Add-Member -NotePropertyName when -NotePropertyValue ([datetime]$_.time).ToLocalTime() -PassThru })
     if (-not $lines) { $problems += 'The log is empty; the guard has not run yet.' }
