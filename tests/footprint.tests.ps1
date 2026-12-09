@@ -365,7 +365,7 @@ else {
             "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) inherited=$($_.IsInherited)"
         })
     $inh = 'ContainerInherit, ObjectInherit'
-    $readExec = [System.Security.AccessControl.FileSystemRights]'ReadAndExecute'
+    $readExec = [System.Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize'
     $wantRules = @("S-1-5-18 Allow FullControl $inh inherited=False", "S-1-5-32-544 Allow FullControl $inh inherited=False", "S-1-5-32-545 Allow $readExec $inh inherited=False")
     # Users must not hold any right that changes the folder or what is in it.
     $writeBits = [int]([System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteAttributes, WriteExtendedAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
