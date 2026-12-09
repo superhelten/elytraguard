@@ -1047,6 +1047,39 @@ foreach ($c in $unCases) {
     }
 }
 
+# A task lookup that fails for another reason than "no such task" (the Task
+# Scheduler service is down, access is denied, the cmdlet is missing) says
+# nothing about whether the task is there: the script must not report "removed"
+# for a task it never stopped or unregistered, and names what went wrong. The
+# rest is still removed. "No such task" is told by the error's category and id,
+# never by its text (the first case's text says "not found" and still counts as
+# a failure; the second case's text is not English).
+foreach ($c in @(
+        @{ name = 'a task lookup that fails (service down) is not "removed"'; taskError = 'The Task Scheduler service is not found or not running.'; problem = 'The Task Scheduler service is not found or not running.' }
+        @{ name = 'a task lookup that is denied is not "removed"'; taskError = 'Tilgang nektet (0x80070005).'; problem = 'Tilgang nektet (0x80070005).' }
+        @{ name = 'a missing Get-ScheduledTask cmdlet is not "no such task"'; taskError = 'nocmdlet'; problem = 'ElytraGuard-No-Such-Command' }
+        @{ name = 'no such task (by its error category, not its text) is still "removed"'; taskError = 'notfound'; problem = '' }
+    )) {
+    Test-InstallCase "uninstall: $($c.name)" $true {
+        param($dir, $why)
+        New-InstalledFiles $dir
+        $r = Invoke-Harness $dir 'uninstall.ps1' @{} @{ task = 'ready'; taskError = $c.taskError }
+        if ($r.calls.Count) { $why.Add("calls '$($r.calls -join ' ; ')', wanted none") }
+        if ($c.problem) {
+            if ($r.lines -contains 'ElytraGuard removed.') { $why.Add('said removed') }
+            if (-not $r.error.Contains($c.problem)) { $why.Add("the error does not name the failure: '$($r.error)'") }
+            if (-not $r.error.Contains('Could not read the ElytraGuard task')) { $why.Add("the error does not say what was not done: '$($r.error)'") }
+            if (-not $r.error.EndsWith('ElytraGuard was not fully removed.')) { $why.Add("error '$($r.error)'") }
+        }
+        else {
+            if ($r.error) { $why.Add("error: $($r.error)") }
+            if ($r.lines -notcontains 'ElytraGuard removed.') { $why.Add("report: $($r.lines -join ' | ')") }
+        }
+        # The other paths are tried whatever happened to the task.
+        if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('the program folder is still there') }
+    }
+}
+
 # The Application event log source goes with the install, also without
 # -RemoveLogs (it is a registration, not a log); not there is fine, and a failure
 # is reported like the other failed removals, after the rest has been removed.
