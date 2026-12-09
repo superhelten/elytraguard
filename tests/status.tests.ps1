@@ -125,10 +125,10 @@ $cases = @(
     @{
         # idle is logged for any state but Running; "already stopped" is only true for Stopped.
         name = 'idle while Elytra is stopping is not called stopped'
-        log  = { @((Line 3 idle $idle), (Line 2 idle $idle), (Line 1 idle @{ service_state = 'StopPending' })) }
+        log  = { @((Line 3 idle $idle), (Line 2 idle $idle), (Line 1 idle @{ service_state = 'Stop Pending' })) }
         exit = 0
-        want = @('Nothing to do, Elytra already stopped (2 checks)', 'Nothing to do, Elytra was not running (StopPending)',
-                 "Elytra anti-cheat is 'StopPending' right now")
+        want = @('Nothing to do, Elytra already stopped (2 checks)', 'Nothing to do, Elytra was not running (Stop Pending)',
+                 "Elytra anti-cheat is 'Stop Pending' right now")
         not  = @('already stopped (3 checks)')
     }
     @{

@@ -23,7 +23,7 @@ function Get-Description($entry) {
             $text
         }
         'idle'         {
-            # The guard logs idle for every state but Running (StopPending, Paused, ...).
+            # The guard logs idle for every state but Running (Stop Pending, Paused, ...).
             $s = $entry.PSObject.Properties['service_state']
             if ($s -and $s.Value -and $s.Value -ne 'Stopped') { "Nothing to do, Elytra was not running ($($s.Value))" }
             else { 'Nothing to do, Elytra already stopped' }
