@@ -39,6 +39,12 @@ function Line([double]$minutesAgo, [string]$result, [hashtable]$extra = @{}) {
     foreach ($k in $extra.Keys) { $entry[$k] = $extra[$k] }
     $entry | ConvertTo-Json -Compress
 }
+# Written as the guard writes it: UTF-8 without a BOM, CRLF after each line.
+# (Set-Content -Encoding UTF8 adds a BOM in 5.1, which hides the bug.)
+function Write-TestLog([string]$path, $lines) {
+    $text = (@($lines) | ForEach-Object { "$_`r`n" }) -join ''
+    [IO.File]::WriteAllBytes($path, [Text.UTF8Encoding]::new($false).GetBytes($text))
+}
 $playing = @{ service_state = 'Running'; game_running = $true; game_dir_found = $true }
 $waiting = @{ service_state = 'Running'; game_running = $false; game_dir_found = $true; uptime_min = 3 }
 $stopped = @{ service_state = 'Stopped'; game_running = $false; game_dir_found = $true; uptime_min = 59.5 }
@@ -202,6 +208,34 @@ $cases = @(
         not  = @('NOT OK', 'in the last')
     }
     @{
+        # The guard moves the log to <log>.1 at 1 MB, so right after a rotation the
+        # warning of ten minutes ago is only there (the new log holds one line).
+        name = 'a recent warning in the rotated log is shown'
+        log1 = { @((Line 10 game_running ($playing + @{ level = 'warn'; message = 'WARDOGS install folder not found' }))) }
+        log  = { @((Line 0.5 idle $idle)) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', '1 warning in the last hour. Latest: WARDOGS install folder not found',
+                 'Last check just now', 'WARDOGS open, Elytra left running (warning: WARDOGS install folder not found)')
+    }
+    @{
+        # A warning from before the window stays out, also when it sits in the rotated log.
+        name = 'an old warning in the rotated log is not shown'
+        log1 = { @((Line 300 game_running ($playing + @{ level = 'warn'; message = 'WARDOGS install folder not found' }))) }
+        log  = { @((Line 0.5 idle $idle)) }
+        exit = 0
+        want = @('ElytraGuard: OK', 'Last check just now')
+        not  = @('NOT OK', 'in the last')
+    }
+    @{
+        # The last 4 checks may straddle the rotation; the last check is the newest line of the new log.
+        name = 'Elytra lingers across a rotation'
+        log1 = { @((Line 16 grace $waiting), (Line 11 grace $waiting)) }
+        log  = { @((Line 6 grace $waiting), (Line 1 grace $waiting)) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'Elytra has kept running without WARDOGS for the last 4 checks',
+                 'Last check 1 min ago', 'Elytra started recently, waiting (4 checks)')
+    }
+    @{
         name = 'Elytra not installed'
         log  = { @((Line 1 no_service @{ service = $null })) }
         exit = 0
@@ -326,12 +360,10 @@ foreach ($exe in $hosts) {
         # empty log @() into $null, and the 'empty log' case needs the file.)
         $lines = $case.log
         if ($lines -is [scriptblock]) { $lines = @(& $lines) }
-        # Written as the guard writes it: UTF-8 without a BOM, CRLF after each line.
-        # (Set-Content -Encoding UTF8 adds a BOM in 5.1, which hides the bug.)
-        if ($null -ne $lines) {
-            $text = (@($lines) | ForEach-Object { "$_`r`n" }) -join ''
-            [IO.File]::WriteAllBytes($log, [Text.UTF8Encoding]::new($false).GetBytes($text))
-        }
+        if ($null -ne $lines) { Write-TestLog $log $lines }
+        # The rotated log, when a case has one ('log1'); none left from an earlier case.
+        Remove-Item -LiteralPath "$log.1" -ErrorAction SilentlyContinue
+        if ($case.log1) { Write-TestLog "$log.1" @(& $case.log1) }
         $svc = if ($case.service) { $case.service } else { $noService }
 
         # A case with 'task' gets a real scheduled task in that state, under a

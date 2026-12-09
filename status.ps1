@@ -54,6 +54,14 @@ function Format-Count([int]$n, [string]$word) {
     if ($n -eq 1) { "1 $word" } else { "$n ${word}s" }
 }
 
+# The last $Tail lines of a log file that parse as guard entries, oldest first.
+# The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
+function Read-LogLines([string]$Path, [int]$Tail) {
+    @(Get-Content -LiteralPath $Path -Tail $Tail -Encoding UTF8 | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+        Where-Object { $_ -and $_.time } |
+        ForEach-Object { $_ | Add-Member -NotePropertyName when -NotePropertyValue ([datetime]$_.time).ToLocalTime() -PassThru })
+}
+
 $problems = @()
 $lines = @()
 
@@ -90,10 +98,12 @@ if (-not (Test-Path $LogPath)) {
     $problems += "No log at $LogPath. Is ElytraGuard installed?"
 }
 else {
-    # The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
-    $lines = @(Get-Content $LogPath -Tail 200 -Encoding UTF8 | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
-        Where-Object { $_ -and $_.time } |
-        ForEach-Object { $_ | Add-Member -NotePropertyName when -NotePropertyValue ([datetime]$_.time).ToLocalTime() -PassThru })
+    $lines = @(Read-LogLines $LogPath 200)
+    # Right after a rotation the guard's log holds only a few lines; what came
+    # just before them is in <log>.1. Put it in front, so $lines[-1] stays the newest.
+    if ($lines.Count -lt 200 -and (Test-Path -LiteralPath "$LogPath.1")) {
+        $lines = @(Read-LogLines "$LogPath.1" (200 - $lines.Count)) + $lines
+    }
     if (-not $lines) { $problems += 'The log is empty; the guard has not run yet.' }
 }
 
