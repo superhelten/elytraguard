@@ -43,6 +43,21 @@ $TaskName = 'ElytraGuard'
 $BinDir = Join-Path $env:ProgramFiles 'ElytraGuard'
 $LogDir = Join-Path $env:ProgramData 'ElytraGuard'
 
+# A normal user can make C:\ProgramData\ElytraGuard before the install, and
+# then stays its owner and can redirect what SYSTEM writes there. A junction
+# would also make Set-Acl below change the ACL of its target. So refuse such a
+# folder before anything is changed; the user has to remove it first.
+if (Test-Path $LogDir) {
+    $existing = Get-Item -LiteralPath $LogDir -Force
+    $owner = (Get-Acl -LiteralPath $LogDir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to install: $LogDir is a link (reparse point), not a plain folder. Remove it and run the installer again."
+    }
+    if ($owner -notin 'S-1-5-32-544', 'S-1-5-18') {
+        throw "Refusing to install: $LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
+    }
+}
+
 # The task runs as SYSTEM, so the script must not be writable by normal users.
 # Program Files already grants Users read/execute only.
 New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
@@ -52,6 +67,7 @@ foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item (Join-Path $PSScript
 # running as the user can read it).
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 $acl = New-Object System.Security.AccessControl.DirectorySecurity
+$acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
 $acl.SetAccessRuleProtection($true, $false)
 $inherit = 'ContainerInherit, ObjectInherit'
 foreach ($rule in @(
