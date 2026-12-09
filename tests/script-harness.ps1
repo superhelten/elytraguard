@@ -66,9 +66,11 @@ function New-ScheduledTaskPrincipal { Add-Call 'New-ScheduledTaskPrincipal' $arg
 function Register-ScheduledTask { Add-Call 'Register-ScheduledTask' $args }
 # Copy-Item only notes that it ran, so a test can see it came after a stop.
 function Copy-Item {
-    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [Parameter(Position = 1)][string]$Destination, [switch]$Force)
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath, [Parameter(Position = 1)][string]$Destination, [switch]$Force)
+    # The scripts pass their own paths as -LiteralPath: keep them literal here too.
+    if ($LiteralPath) { $Path = $LiteralPath }
     Add-Call 'Copy-Item' @($Path, $Destination)
-    Microsoft.PowerShell.Management\Copy-Item -Path $Path -Destination $Destination -Force:$Force
+    Microsoft.PowerShell.Management\Copy-Item -LiteralPath $Path -Destination $Destination -Force:$Force
 }
 # Set-Acl notes the path and the owner of the ACL it was given ('none' when the
 # ACL has no owner, which leaves the creator as the owner).
@@ -96,15 +98,17 @@ function Start-Process { Add-Call 'Start-Process' $args; throw 'blocked: the scr
 
 # The seal's registry key is redirected to a test key; nothing else changes.
 function Test-Path {
-    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path)
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath)
+    if ($LiteralPath) { $Path = $LiteralPath }
     if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
-    Microsoft.PowerShell.Management\Test-Path -Path $Path
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
 # Deleting is the one thing here that could hurt, so the shadow refuses (throws
 # and returns, so the real delete never runs) anything but the temp folder and the test
 # key. The path is resolved first, so '..' cannot lead out of the temp folder.
 function Remove-Item {
-    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [switch]$Recurse, [switch]$Force)
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+    if ($LiteralPath) { $Path = $LiteralPath }
     if ($Path -eq 'HKLM:\SOFTWARE\ElytraGuard') { $Path = $global:EGT.keyPath }
     $inTestKey = $Path -like 'HKCU:\Software\ElytraGuardTests\*' -and $Path -notlike '*..*'
     $inTemp = $false
@@ -123,7 +127,7 @@ function Remove-Item {
         throw $message
         return
     }
-    Microsoft.PowerShell.Management\Remove-Item -Path $Path -Recurse:$Recurse -Force:$Force
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $Path -Recurse:$Recurse -Force:$Force
 }
 
 $result = [ordered]@{ lines = @(); calls = @(); error = ''; clock = 0 }
