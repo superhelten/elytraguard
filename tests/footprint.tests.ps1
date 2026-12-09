@@ -478,6 +478,46 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] the guard does not write through a link as its log or baseline folder" -ForegroundColor Green }
 
+# A link made between the first check and the New-Item (a user can race the
+# guard) must not get the ACL either: the folder is checked again before
+# Set-Acl. Test-GuardLink is a stand-in that sees a link once the folder is
+# there, as a junction made in that window would be. Write-GuardLog still never
+# throws; Save-Baseline's error is the same as for a link that was there first.
+$raceWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-race-tests-$PID"
+$raceAclCalls = New-Object System.Collections.Generic.List[string]
+$raceLogThrew = $false
+$raceLogWarned = $false
+$raceBaseError = ''
+$why = @()
+try {
+    & {
+        function New-GuardFolderAcl { 'THE-ACL' }
+        function Set-Acl { param($LiteralPath, $AclObject) $raceAclCalls.Add("$LiteralPath") }
+        function Set-Seal { param($Hash) }
+        function Test-GuardLink { param([string]$Path) [bool](Test-Path -LiteralPath $Path) }
+        $LogPath = Join-Path $raceWork 'log\elytraguard.log'
+        $BaselinePath = Join-Path $raceWork 'base\elytra-baseline.json'
+        try { $out = @(Write-GuardLog @{ result = 'idle' } 3>&1) }
+        catch { $script:raceLogThrew = $true; $out = @() }
+        $script:raceLogWarned = [bool](@($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }).Count)
+        try { Save-Baseline ([pscustomobject]@{ files = @() }) }
+        catch { $script:raceBaseError = $_.Exception.Message }
+    }
+    if ($raceLogThrew) { $why += 'Write-GuardLog threw for a log folder that became a link' }
+    if (-not $raceLogWarned) { $why += 'Write-GuardLog gave no warning for a log folder that became a link' }
+    if ($raceBaseError -notlike '*is a link*') { $why += "Save-Baseline's error is '$raceBaseError', expected it to say the path is a link" }
+    if ($raceAclCalls.Count) { $why += "Set-Acl was called on a folder that became a link: $(@($raceAclCalls) -join ', ')" }
+}
+finally {
+    if (Test-Path -LiteralPath $raceWork) { Remove-Item -LiteralPath $raceWork -Recurse -Force }
+}
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] the guard checks again for a link before it sets the rights of a folder it made" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] the guard checks again for a link before it sets the rights of a folder it made" -ForegroundColor Green }
+
 # The rules of that ACL, read back from the object (nothing is set on disk).
 # The ACL classes exist on Windows only.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Write-Host "skip [$exe] the folder ACL's rules (Windows only)" -ForegroundColor Yellow }
@@ -598,6 +638,17 @@ foreach ($c in @(
         if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
         if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
     }
+}
+# A folder that is not there at the first check, but made by a normal user
+# before New-Item runs (while the task stops and the files are copied), is
+# found by the second check: the harness's Get-Acl names the owner whether or
+# not the folder existed, so a non-admin owner here is the folder a user won.
+Test-InstallCase 'install: a log folder made by a normal user after the first check is refused before Set-Acl' $true {
+    param($dir, $why)
+    $r = Invoke-Harness $dir 'install.ps1' @{} @{ owner = 'S-1-5-21-1-2-3-1001' }
+    if (-not $r.error.Contains('S-1-5-21-1-2-3-1001')) { $why.Add("the error does not name the owner, it says '$($r.error)'") }
+    if (Test-AnyContains $r.calls 'Set-Acl') { $why.Add("Set-Acl was called: $((Get-Call $r 'Set-Acl') -join ' | ')") }
+    if (Test-AnyContains $r.calls 'Register-ScheduledTask') { $why.Add('the task was registered') }
 }
 Test-InstallCase 'install: a log folder that is a link is refused' $true {
     param($dir, $why)
