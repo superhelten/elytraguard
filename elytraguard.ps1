@@ -113,11 +113,21 @@ function New-GuardFolderAcl {
     $acl
 }
 
+# True when the path is a junction or symlink (a reparse point), as install.ps1
+# and uninstall.ps1 test it. Writing through one would put the log or baseline
+# in a folder SYSTEM did not choose.
+function Test-GuardLink {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    [bool]($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
+}
+
 # Makes a folder the guard needs (log, baseline) and locks it down. A folder
 # that is already there is left as it is: the guard never resets the rights
-# of a folder it did not make.
+# of a folder it did not make. A link is refused: it throws.
 function New-GuardFolder {
     param([string]$Path, [hashtable]$Entry)
+    if (Test-GuardLink $Path) { throw "$Path is a link (reparse point), not a plain folder; the guard does not write through it." }
     if (Test-Path -LiteralPath $Path) { return }
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
     # A folder that could not be locked down (the owner can only be set from an
@@ -139,6 +149,11 @@ function New-GuardFolder {
 
 function Write-GuardLog {
     param([hashtable]$Entry)
+    # Skip, never throw: a throw here would change when the guard stops Elytra.
+    if (Test-GuardLink (Split-Path $LogPath)) {
+        Write-Warning "Log not written: $(Split-Path $LogPath) is a link (reparse point), not a plain folder."
+        return
+    }
     New-GuardFolder (Split-Path $LogPath) $Entry
     if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.
