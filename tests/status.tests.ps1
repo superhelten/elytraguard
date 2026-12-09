@@ -415,12 +415,21 @@ $cases = @(
         want = @('ElytraGuard: OK', "An admin accepted Elytra's current setup")
     }
     @{
-        # -AcceptElytraChanges without Elytra records nothing and logs no service name.
+        # -AcceptElytraChanges without Elytra logs no service name; footprint 'accepted'
+        # means it removed the old record (baseline file and/or seal).
         name = 'changes accepted without Elytra installed'
         log  = { @((Line 1 accepted ($idle + @{ footprint = 'accepted'; service = $null }))) }
         exit = 0
+        want = @('ElytraGuard: OK', "An admin accepted that Elytra is gone; its old record of Elytra's setup was removed")
+        not  = @('accepted Elytra', 'nothing was recorded')
+    }
+    @{
+        # No service and no footprint: there was no record or seal to remove.
+        name = 'accept without Elytra and without a record to remove'
+        log  = { @((Line 1 accepted ($idle + @{ service = $null }))) }
+        exit = 0
         want = @('ElytraGuard: OK', 'An admin ran accept while Elytra was not installed; nothing was recorded')
-        not  = @('accepted Elytra')
+        not  = @('accepted Elytra', 'was removed')
     }
     @{
         name = 'empty log'
@@ -428,6 +437,32 @@ $cases = @(
         exit = 1
         want = @('ElytraGuard: NOT OK', 'The log is empty')
         not  = @('Exception', 'null')
+    }
+    @{
+        # A read failure used to look like an empty log. 'hold' keeps a file open
+        # without sharing while status.ps1 runs ('log' or 'log1', the rotated one).
+        name = 'a log that cannot be read is not called empty'
+        log  = { @((Line 1 idle $idle)) }
+        hold = 'log'
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'could not be read')
+        not  = @('is empty', 'Exception')
+    }
+    @{
+        name = 'a rotated log that cannot be read is reported'
+        log  = { @((Line 1 idle $idle)) }
+        log1 = { @((Line 30 idle $idle)) }
+        hold = 'log1'
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'elytraguard.log.1 could not be read')
+        not  = @('is empty', 'Exception')
+    }
+    @{
+        name = 'a log with no line that parses is not called empty'
+        log  = { @('not json at all', '{"truncated": ') }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', '2 lines, none readable as guard entries')
+        not  = @('is empty', 'Exception')
     }
     @{
         name = 'missing log'
@@ -521,7 +556,13 @@ foreach ($exe in $hosts) {
             continue
         }
 
+        $holder = $null
         try {
+            # A file opened without sharing: status.ps1 cannot read it.
+            if ($case.hold) {
+                $held = if ($case.hold -eq 'log1') { "$log.1" } else { $log }
+                $holder = [IO.File]::Open($held, 'Open', 'Read', 'None')
+            }
             if ($case.task) {
                 $taskName = "ElytraGuardTest-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
                 # Set before registering, so a task made before a later step fails is still removed.
@@ -538,6 +579,7 @@ foreach ($exe in $hosts) {
             $code = $LASTEXITCODE
         }
         finally {
+            if ($holder) { $holder.Dispose() }
             if ($registered) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue }
         }
 
