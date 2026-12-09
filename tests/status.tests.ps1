@@ -343,6 +343,26 @@ $cases = @(
         not  = @(('x' * 130), 'second line')
     }
     @{
+        # A reason on two lines, well under 120 characters: the line break and the
+        # indent become one space (the 300-character case above cuts the reason
+        # before the second line, so it does not pin the merge).
+        name = 'a multi-line log rotation failure is joined into one line'
+        log  = { @((Line 1 idle ($idle + @{ log_rotate = "failed: locked`r`n  by Docker" }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'The log could not be rotated (locked by Docker)')
+        not  = @('...', "`n  by")
+    }
+    @{
+        # Only the newest line counts, also when the older one sits in <log>.1: an
+        # error and a failed rotation there, from before the window, are history.
+        name = 'an old error and failed rotation in the rotated log are not reported'
+        log1 = { @((Line 120 idle ($idle + @{ level = 'error'; message = 'boom'; log_rotate = 'failed: locked' }))) }
+        log  = { @((Line 1 idle $idle)) }
+        exit = 0
+        want = @('ElytraGuard: OK')
+        not  = @('rotated', 'keep growing', 'NOT OK', 'boom')
+    }
+    @{
         name = 'a last line without log_rotate says nothing about rotation'
         log  = { @((Line 6 idle $idle), (Line 1 idle $idle)) }
         exit = 0
@@ -544,6 +564,8 @@ foreach ($exe in $hosts) {
 # the last result, 'lastRun' when it ran; without 'lastRun' it never ran).
 # No admin rights needed. The verdict and exit code do not depend on the result.
 $never = '1999-11-30T00:00:00'
+# status.ps1's Format-When: the time today, the date and time on other days.
+function When([datetime]$t) { if ($t.Date -eq (Get-Date).Date) { $t.ToString('HH:mm') } else { $t.ToString('MM-dd HH:mm') } }
 $twoDaysAgo = (Get-Date).Date.AddDays(-2).AddHours(3).AddMinutes(7)
 $taskCases = @(
     @{
@@ -618,17 +640,61 @@ $taskCases = @(
         result = 1; lastRun = $twoDaysAgo.ToString('s')
         want = @('ElytraGuard: OK', "last run $($twoDaysAgo.ToString('MM-dd HH:mm')), exited with code 1")
     }
+    # A log whose last line is older than the silent limit (15 min at the default
+    # interval) used to be blamed on a disabled or missing task, whatever the task
+    # said. logAge is the age of that line, lastRunAgo when the task last started.
+    @{
+        # IgnoreNew skips every new start while a hung run holds the task.
+        name = 'a task running for long with a silent log may be hung'
+        result = 267009; lastRunAgo = 100; logAge = 120
+        want = { param($t) @('ElytraGuard: NOT OK', 'The guard has not logged for 120 minutes', "The task has been running since $(When $t) without logging and may be hung") }
+        not  = @('disabled or missing', 'Event Viewer')
+    }
+    @{
+        # A run that failed before it wrote a line (a log that cannot be written exits 1).
+        name = 'a task that ran after the last log line but wrote none points to the event log'
+        result = 1; lastRunAgo = 10; logAge = 40
+        want = { param($t) @('ElytraGuard: NOT OK', 'The guard has not logged for 40 minutes', "The task ran at $(When $t) but wrote no log line", 'Event Viewer > Application, source ElytraGuard') }
+        not  = @('disabled or missing', 'may be hung')
+    }
+    @{
+        # The log is newer than the last run: the task has not run since, so it may be disabled.
+        name = 'a task whose last run is older than the last log line is still disabled or missing'
+        result = 0; lastRunAgo = 60; logAge = 40
+        want = @('ElytraGuard: NOT OK', 'The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
+        not  = @('Event Viewer', 'may be hung')
+    }
+    @{
+        # Started a moment ago: the previous runs are what stayed silent, so say nothing about this one.
+        name = 'a task that started just now with a silent log keeps the old text'
+        result = 267009; lastRunAgo = 3; logAge = 40
+        want = @('The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
+        not  = @('may be hung', 'Event Viewer')
+    }
+    @{
+        name = 'a task that never ran with a silent log keeps the old text'
+        result = 267011; lastRun = $never; logAge = 40
+        want = @('The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
+        not  = @('may be hung', 'Event Viewer')
+    }
 )
 foreach ($exe in $hosts) {
     foreach ($case in $taskCases) {
         $dir = Join-Path $work "task-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
         New-Item -ItemType Directory -Force "$dir\pf", "$dir\pd" | Out-Null
         $log = Join-Path $dir 'elytraguard.log'
+        # logAge (minutes, default 0.5) is the age of the log's only line; lastRunAgo
+        # sets the task's last run that many minutes back (a case may match it as $t).
+        $logAge = if ($null -ne $case.logAge) { $case.logAge } else { 0.5 }
         if ($case.emptyLog) { Set-Content -LiteralPath $log -Value '' }
-        elseif (-not $case.noLog) { Write-TestLog $log @(Line 0.5 idle $idle) }
+        elseif (-not $case.noLog) { Write-TestLog $log @(Line $logAge idle $idle) }
+        $runAt = if ($null -ne $case.lastRunAgo) { (Get-Date).AddMinutes(-$case.lastRunAgo) }
+        $lastRun = if ($runAt) { $runAt.ToString('s') } else { $case.lastRun }
+        $want = $case.want
+        if ($want -is [scriptblock]) { $want = @(& $want $runAt) }
         $scenario = @{
             script = $status; params = @{ LogPath = $log; ServiceName = $noService }; programFiles = "$dir\pf"; programData = "$dir\pd"
-            task = 'ready'; taskResult = $case.result; lastRun = $case.lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
+            task = 'ready'; taskResult = $case.result; lastRun = $lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
             result = "$dir\result.json"; owner = 'S-1-5-32-544'; logLine = ''
         }
         $scenario | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
@@ -641,7 +707,7 @@ foreach ($exe in $hosts) {
             $out = @($r.lines) -join [Environment]::NewLine
             if ($r.error) { $why += "error: $($r.error)" }
         }
-        foreach ($w in $case.want) { if (-not $out.Contains($w)) { $why += "missing '$w'" } }
+        foreach ($w in $want) { if (-not $out.Contains($w)) { $why += "missing '$w'" } }
         foreach ($n in @($case.not)) { if ($n -and $out.Contains($n)) { $why += "unexpected '$n'" } }
         Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
         if ($why) {
