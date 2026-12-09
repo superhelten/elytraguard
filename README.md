@@ -273,7 +273,10 @@ itself, and about 45 for `would_stop`.
 
 The `footprint` field is `recorded`, `same`, `updated`, `changed`,
 `unverified`, `accepted` or `error`. A `no_service` line has no `footprint`
-when there is neither a record of Elytra's setup nor a seal to check against. A line with
+when there is neither a record of Elytra's setup nor a seal to check against, and
+also when the record and its seal are intact but the Elytra folder they name is
+gone. An `accepted` line has none when Elytra isn't installed and there was no record
+or seal to remove. A line with
 `"level": "warn"` has a `message` saying why: a change to Elytra; a record of
 Elytra's setup that is missing, edited or unsealed (`unverified`); a check of
 Elytra that failed ("Checking Elytra for changes failed", `error`); a log or record folder the
