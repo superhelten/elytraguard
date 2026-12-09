@@ -73,6 +73,10 @@ function Assert-LogDirSafe([switch]$AfterCopy, [switch]$MadeNow) {
         if ($owner -notin $allowed) {
             $problem = "$LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
         }
+        elseif ($MadeNow -and @(Get-ChildItem -LiteralPath $LogDir -Force).Count) {
+            # A folder made in this run is empty: a user made this one and put a file in it.
+            $problem = "$LogDir was made by someone else while the installer ran (it is not empty). Remove it and run the installer again."
+        }
     }
     if (-not $problem) { return }
     if ($AfterCopy) {
@@ -80,9 +84,6 @@ function Assert-LogDirSafe([switch]$AfterCopy, [switch]$MadeNow) {
     }
     throw "Refusing to install: $problem"
 }
-# Noted before the folder can be made here: only a folder made in this run may
-# have the installing user as its owner.
-$logDirExisted = Test-Path -LiteralPath $LogDir
 Assert-LogDirSafe
 
 # A run that finds the game open waits for it, for hours if need be, and
@@ -114,8 +115,11 @@ foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item -LiteralPath (Join-P
 
 # Log folder: SYSTEM and Administrators write, Users read (so a log shipper
 # running as the user can read it).
+# Decided right before the folder is made, not at the start (the stop and the copy
+# take time): only a folder made here may be owned by the installing user.
+$made = -not (Test-Path -LiteralPath $LogDir)
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-Assert-LogDirSafe -AfterCopy -MadeNow:(-not $logDirExisted)
+Assert-LogDirSafe -AfterCopy -MadeNow:$made
 $acl = New-Object System.Security.AccessControl.DirectorySecurity
 $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
 $acl.SetAccessRuleProtection($true, $false)
