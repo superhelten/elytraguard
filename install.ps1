@@ -58,6 +58,28 @@ if (Test-Path $LogDir) {
     }
 }
 
+# A run that finds the game open waits for it, for hours if need be, and
+# -MultipleInstances IgnoreNew below makes a new start a no-op while it runs. So
+# a reinstall would leave the old code running, and the copy would write over a
+# file in use. Stop the run first (as uninstall.ps1 does); if it will not stop,
+# warn and go on, as the install is still worth finishing.
+try {
+    $old = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($old -and $old.State -eq 'Running') {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+            Start-Sleep -Milliseconds 500
+        }
+        if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+            Write-Warning 'The ElytraGuard task did not stop within 30 seconds; installing anyway.'
+        }
+    }
+}
+catch {
+    Write-Warning "Could not stop the ElytraGuard task ($($_.Exception.Message)); installing anyway."
+}
+
 # The task runs as SYSTEM, so the script must not be writable by normal users.
 # Program Files already grants Users read/execute only.
 New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
