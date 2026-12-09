@@ -203,6 +203,9 @@ foreach ($exe in $hosts) {
             $last = $lines[-1]
             if ($last.result -ne $case.want) { $why += "last result '$($last.result)', expected '$($case.want)'" }
             if ($last.result -in 'grace', 'would_stop' -and $null -eq $last.uptime_min) { $why += 'no uptime_min' }
+            # A manual accept run (also a failing one) must not log the task's interval.
+            if (@($case.args) -contains '-AcceptElytraChanges' -and $last.PSObject.Properties['interval_min']) { $why += 'a manual accept run logged interval_min' }
+            if (@($case.args) -notcontains '-AcceptElytraChanges' -and -not $last.PSObject.Properties['interval_min']) { $why += 'no interval_min' }
             if ($case.first -and $lines[0].result -ne $case.first) { $why += "first result '$($lines[0].result)', expected '$($case.first)'" }
             if ($case.first -and $last.game_running -ne $false) { $why += 'last line does not say the game is closed' }
             foreach ($field in 'footprint', 'level') {
@@ -734,7 +737,12 @@ foreach ($exe in $hosts) {
             }
             if ($case.absent -and $l.PSObject.Properties[$case.absent]) { $why += "unexpected field $($case.absent)" }
             if ($case.result -eq 'stopped' -and -not ($l.uptime_min -ge 29 -and $l.uptime_min -lt 40)) { $why += "uptime_min '$($l.uptime_min)'" }
-            foreach ($k in 'time', 'version', 'interval_min') { if (-not $l.PSObject.Properties[$k]) { $why += "no $k" } }
+            foreach ($k in 'time', 'version') { if (-not $l.PSObject.Properties[$k]) { $why += "no $k" } }
+            # A manual -AcceptElytraChanges run, failed or not, says nothing about the
+            # task's interval; status.ps1 reads interval_min, so only normal runs log it.
+            $hasInterval = [bool]$l.PSObject.Properties['interval_min']
+            if ($case.accept -and $hasInterval) { $why += 'a manual accept run logged interval_min' }
+            if (-not $case.accept -and -not $hasInterval) { $why += 'no interval_min' }
         }
         if ($why) {
             $failed++
