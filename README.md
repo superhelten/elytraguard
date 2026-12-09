@@ -169,7 +169,8 @@ recognized. Changes to Elytra itself are watched too; see
 
 ## How it works
 
-`elytraguard.ps1` runs as SYSTEM at startup and every 5 minutes. On each run:
+`elytraguard.ps1` runs as SYSTEM at startup and every 5 minutes by default (`-IntervalMinutes`
+changes it). On each run:
 
 1. If Elytra isn't running, do nothing.
 2. If any process from the WARDOGS install folder is running, or a process
@@ -275,7 +276,8 @@ The `footprint` field is `recorded`, `same`, `updated`, `changed`,
 when there is neither a record of Elytra's setup nor a seal to check against. A line with
 `"level": "warn"` has a `message` saying why: a change to Elytra; a record of
 Elytra's setup that is missing, edited or unsealed (`unverified`); a check of
-Elytra that failed ("Checking Elytra for changes failed", `error`); or a
+Elytra that failed ("Checking Elytra for changes failed", `error`); a log or record folder the
+guard couldn't lock down ("Could not lock down <path>: ..."); or a
 WARDOGS install folder that couldn't be found, in which case the guard falls
 back to the known process names.
 
