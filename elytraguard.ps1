@@ -117,7 +117,11 @@ function New-GuardFolder {
     param([string]$Path)
     if (Test-Path -LiteralPath $Path) { return }
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
-    Set-Acl -LiteralPath $Path -AclObject (New-GuardFolderAcl)
+    # A folder that could not be locked down (the owner can only be set from an
+    # elevated process) must not stop the guard: the log line and the stop
+    # matter more. It keeps the inherited rights and says so.
+    try { Set-Acl -LiteralPath $Path -AclObject (New-GuardFolderAcl) }
+    catch { Write-Warning "Could not lock down ${Path}: $($_.Exception.Message)" }
 }
 
 function Write-GuardLog {

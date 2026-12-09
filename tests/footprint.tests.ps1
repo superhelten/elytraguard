@@ -353,6 +353,27 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] the guard locks down the folders it makes" -ForegroundColor Green }
 
+# A folder that cannot be locked down (Set-Acl throws, e.g. not elevated) must
+# not stop the guard: the log line is still written.
+$failWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-acl-fail-$PID"
+& {
+    function New-GuardFolderAcl { 'THE-ACL' }
+    function Set-Acl { param($LiteralPath, $AclObject) throw 'access denied' }
+    $LogPath = Join-Path $failWork 'elytraguard.log'
+    $script:aclFailThrew = $false
+    try { Write-GuardLog @{ result = 'idle' } 3>$null } catch { $script:aclFailThrew = $true }
+}
+$why = @()
+if ($aclFailThrew) { $why += 'a failing Set-Acl aborted Write-GuardLog' }
+if (-not (Test-Path -LiteralPath (Join-Path $failWork 'elytraguard.log'))) { $why += 'the log line was not written after a failing Set-Acl' }
+if (Test-Path -LiteralPath $failWork) { Remove-Item -LiteralPath $failWork -Recurse -Force }
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] a folder that cannot be locked down does not stop the guard" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] a folder that cannot be locked down does not stop the guard" -ForegroundColor Green }
+
 # The rules of that ACL, read back from the object (nothing is set on disk).
 # The ACL classes exist on Windows only.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Write-Host "skip [$exe] the folder ACL's rules (Windows only)" -ForegroundColor Yellow }
