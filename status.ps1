@@ -70,8 +70,23 @@ try {
     $info = $task | Get-ScheduledTaskInfo
     $taskNote = "Scheduled task: $($task.State)"
     if ($info.NextRunTime) { $taskNote += ", next run $(Format-When $info.NextRunTime)" }
-    # 267009 = running now, 267011 = has not run yet; neither is a failure.
-    if ($info.LastTaskResult -notin 0, 267009, 267011) { $taskNote += ", last run exited with code $($info.LastTaskResult)" }
+    # The result is unsigned on Windows, but some hosts hand it over signed
+    # (-2147216609 is 2147750687): compare it as a positive number.
+    $result = [long]$info.LastTaskResult
+    if ($result -lt 0) { $result += 4294967296 }
+    # Windows reports a task that never ran as 1999-11-30.
+    $ran = $info.LastRunTime -is [datetime] -and $info.LastRunTime.Year -ge 2000
+    # While it runs, LastRunTime is when the current run started.
+    if ($ran) { $taskNote += $(if ($result -eq 267009) { ", started $(Format-When $info.LastRunTime)" } else { ", last run $(Format-When $info.LastRunTime)" }) }
+    # 0, 267009 (running now) and 267011 (has not run yet) are not failures.
+    $taskNote += switch ($result) {
+        0 { '' }
+        267009 { ', running now' }
+        267011 { if (-not $ran) { ', has not run yet' } }
+        267014 { ', stopped by the time limit or by a user' }
+        2147750687 { ', a run was skipped because the previous run was still going' }
+        default { if ($ran) { ", exited with code $result" } else { ", last run exited with code $result" } }
+    }
     if ($task.State -eq 'Disabled') { $problems += "The $TaskName task is disabled." }
 }
 catch {
