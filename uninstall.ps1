@@ -37,13 +37,23 @@ $TaskName = 'ElytraGuard'
 # before the task and the files go, or it outlives the removal and writes to
 # the log after the guard is gone.
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    $deadline = (Get-Date).AddSeconds(30)
-    while ((Get-Date) -lt $deadline -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
-        Start-Sleep -Milliseconds 500
+    # A stop that fails is said so (as install.ps1 does) and not waited for: the
+    # task would still be running, and 30 s of waiting would end in a warning
+    # that blames the timeout.
+    $stopFailed = $false
+    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+    catch {
+        $stopFailed = $true
+        Write-Warning "Could not stop the ElytraGuard task ($($_.Exception.Message)); removing it anyway."
     }
-    if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
-        Write-Warning 'The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
+    if (-not $stopFailed) {
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+            Start-Sleep -Milliseconds 500
+        }
+        if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
+            Write-Warning 'The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
+        }
     }
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
