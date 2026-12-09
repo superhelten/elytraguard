@@ -75,6 +75,32 @@ $cases = @(
         not  = @("'Running'")
     }
     @{
+        # No uptime_min: the guard could not read when the service started and
+        # returns grace on every run, so it never stops Elytra. No promise to stop.
+        name = 'grace without uptime_min does not say the guard stops Elytra'
+        log  = { @((Line 1 grace @{ service_state = 'Running'; game_running = $false; game_dir_found = $true })) }
+        service = 'EventLog'
+        exit = 0
+        want = @('Elytra anti-cheat is running right now', 'could not read when it started')
+        not  = @('the guard stops it', 'started recently')
+    }
+    @{
+        # With uptime_min the guard stops Elytra once the grace period is over.
+        name = 'grace with uptime_min says the guard stops Elytra'
+        log  = { @((Line 1 grace $waiting)) }
+        service = 'EventLog'
+        exit = 0
+        want = @('It started recently; the guard stops it if WARDOGS stays closed.', 'Elytra started recently, waiting')
+        not  = @('could not read')
+    }
+    @{
+        name = 'grace lines with and without uptime_min are not merged'
+        log  = { @((Line 6 grace @{ service_state = 'Running'; game_running = $false }), (Line 1 grace $waiting)) }
+        exit = 0
+        want = @('Elytra started recently, waiting', 'could not read when it started')
+        not  = @('(2 checks)')
+    }
+    @{
         name = 'guard stopped running'
         log  = { @((Line 35 idle $idle), (Line 30 idle $idle)) }
         exit = 1

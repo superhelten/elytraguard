@@ -255,7 +255,7 @@ The `result` field of each log line is one of:
 |---|---|
 | `idle` | Elytra not running, nothing to do |
 | `game_running` | the game is running, Elytra left alone |
-| `grace` | Elytra started recently, left alone for now |
+| `grace` | Elytra started recently, or the guard could not read when it started (no `uptime_min`): left alone |
 | `stopped` | Elytra stopped |
 | `would_stop` | dry run (`-DryRun`), nothing stopped |
 | `no_service` | Elytra not installed |
