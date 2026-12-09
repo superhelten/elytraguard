@@ -288,6 +288,14 @@ sum(count_over_time({job="elytraguard"} | json | service_state="Running" | game_
 sum(count_over_time({job="elytraguard"} | json | level=~"warn|error" [10m]))
 ```
 
+The `[15m]` window in the first rule suits the default 5-minute task interval.
+If you installed with a longer `-IntervalMinutes`, make that window at least 3
+times the interval (90m for 30 minutes), the same rule of thumb `status.ps1`
+uses, or the rule will fire falsely between runs.
+The second rule needs 4 runs inside its `[20m]` window, so with a longer interval
+make that window at least 4 times the interval (120m for 30 minutes), or it can
+never fire.
+
 ## Development
 
 The tests need no admin rights and run under Windows PowerShell 5.1 and
