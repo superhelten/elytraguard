@@ -86,7 +86,8 @@ $cases = @(
         # would let the Move through.
         name = 'a log held open is not rotated, and the guard goes on'
         args = @('-ServiceName', $stopped); prefill = 1MB + 1; hold = $true
-        want = 'idle'; rotated = $false
+        # The log line says so (log_rotate), or a log that is held for good grows unseen.
+        want = 'idle'; rotated = $false; rotateField = 'failed: '
     }
     @{
         # A baseline that can't be saved (here: a folder in its place, as
@@ -213,6 +214,11 @@ foreach ($exe in $hosts) {
             # A manual accept run (also a failing one) must not log the task's interval.
             if (@($case.args) -contains '-AcceptElytraChanges' -and $last.PSObject.Properties['interval_min']) { $why += 'a manual accept run logged interval_min' }
             if (@($case.args) -notcontains '-AcceptElytraChanges' -and -not $last.PSObject.Properties['interval_min']) { $why += 'no interval_min' }
+            # A rotation that failed is noted in the line (level unchanged); any other line has no such field.
+            $rotate = if ($last.PSObject.Properties['log_rotate']) { "$($last.log_rotate)" } else { $null }
+            if ($case.rotateField -and -not ($rotate -and $rotate.StartsWith($case.rotateField))) { $why += "log_rotate '$rotate', expected it to start '$($case.rotateField)'" }
+            if (-not $case.rotateField -and $null -ne $rotate) { $why += "unexpected log_rotate '$rotate'" }
+            if ($case.rotateField -and $last.level -ne 'info') { $why += "level '$($last.level)', a failed rotation must not change it" }
             if ($case.first -and $lines[0].result -ne $case.first) { $why += "first result '$($lines[0].result)', expected '$($case.first)'" }
             if ($case.first -and $last.game_running -ne $false) { $why += 'last line does not say the game is closed' }
             foreach ($field in 'footprint', 'level') {
@@ -405,7 +411,10 @@ $eventCases = @(
     @{ name = 'a dry run writes no event'; level = 'warn'; dry = $true; events = @(); logline = 1 }
     @{ name = 'an event that cannot be written does not stop Write-GuardLog or the file log'; level = 'error'; eventThrows = $true; events = @(); logline = 1 }
     @{ name = 'a long message is cut to 2000 characters'; level = 'warn'; long = $true; cut = 2000; events = @('Warning|1001|would_stop: '); logline = 1 }
-    @{ name = 'the event is also written when the log folder is a link, which skips the file log'; level = 'warn'; link = $true; events = @('Warning|1001|would_stop: start type changed'); logline = 0 }
+    # A skipped file log says so in the event, whatever the level: with the log folder a link, the console warning is never seen under SYSTEM.
+    @{ name = 'the event is also written when the log folder is a link, which skips the file log'; level = 'warn'; link = $true; events = @('Warning|1001|would_stop: start type changed'); has = 'log not written'; logline = 0 }
+    @{ name = 'an error stays an error when the log folder is a link'; level = 'error'; link = $true; events = @('Error|1002|would_stop: start type changed'); has = 'log not written'; logline = 0 }
+    @{ name = 'an info run is a warning event when the log folder is a link, which skips the file log'; level = 'info'; link = $true; events = @('Warning|1001|would_stop: start type changed'); has = 'log not written'; logline = 0 }
     @{ name = 'the event is also written when the file log fails, which still throws as before'; level = 'error'; logIsFolder = $true; throws = $true; events = @('Error|1002|would_stop: start type changed'); logline = 0 }
 )
 foreach ($exe in $hosts) {
@@ -450,6 +459,11 @@ foreach ($exe in $hosts) {
                 $text = $got[0].Substring($got[0].IndexOf('|', $got[0].IndexOf('|') + 1) + 1)
                 if (-not $got[0].StartsWith($case.events[0]) -or $text.Length -ne $case.cut) { $why += "event message is $($text.Length) characters, expected $($case.cut)" }
             }
+            elseif ($case.has) {
+                # The event text starts as the case says, then names what was skipped.
+                if (-not $got[0].StartsWith($case.events[0])) { $why += "event '$($got[0])', expected it to start '$($case.events[0])'" }
+                if (-not $got[0].Contains($case.has)) { $why += "event '$($got[0])' lacks '$($case.has)'" }
+            }
             elseif ($got[0] -ne $case.events[0]) { $why += "event '$($got[0])', expected '$($case.events[0])'" }
         }
         if ($out -match '(?m)^logline=(\d+)' -and [int]$Matches[1] -ne $case.logline) { $why += "$($Matches[1]) log lines, expected $($case.logline)" }
@@ -460,6 +474,142 @@ foreach ($exe in $hosts) {
             if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
         }
         else { Write-Host "pass [$exe] event log: $($case.name)" -ForegroundColor Green }
+    }
+}
+
+# A run that decided and acted, but whose log line cannot be written, is an
+# error (exit 1) whose trace must still say what the run did. A wrapper
+# dot-sources the guard, answers Invoke-Guard with 'stopped' (no service is
+# touched) and makes Write-GuardLogFile throw: always, or only the first time
+# (-Once; the second call is the guard's own, so the line is written). The event
+# log stand-ins note what they were given in a file, as the run ends by exit.
+$failWrapper = Join-Path $work 'logfail-wrapper.ps1'
+Set-Content $failWrapper @'
+param($Guard, $Log, $Notes, [switch]$Once)
+$ErrorActionPreference = 'Stop'
+. $Guard
+$LogPath = $Log
+$global:writes = 0
+$realLogFile = ${function:Write-GuardLogFile}
+function Invoke-Guard { param($Entry) 'stopped' }
+function Write-GuardLogFile {
+    param($Entry)
+    $global:writes++
+    if (-not $Once -or $global:writes -eq 1) { throw 'disk full' }
+    & $realLogFile $Entry
+}
+function Test-GuardEventSource { $true }
+function Write-GuardEventEntry { param([string]$Type, [int]$Id, [string]$Message) Add-Content $Notes "$Type|$Id|$Message" }
+foreach ($n in 'Invoke-Guard', 'Write-GuardLogFile', 'Test-GuardEventSource', 'Write-GuardEventEntry') {
+    if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
+}
+Invoke-GuardMain
+'end'
+'@
+$failCases = @(
+    @{ name = 'a log line that cannot be written says the run ended as stopped'; once = $false; lines = 0 }
+    @{ name = 'a log line that fails once is written the second time, with the same message'; once = $true; lines = 1 }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $failCases) {
+        $log = Join-Path $work 'logfail.log'
+        $notes = Join-Path $work 'logfail-notes.txt'
+        Remove-Item $log, $notes -Force -ErrorAction SilentlyContinue
+        $extra = @()
+        if ($case.once) { $extra += '-Once' }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $failWrapper -Guard $guard -Log $log -Notes $notes @extra 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = 'Stop' }
+        $why = @()
+        if ($code -ne 1) { $why += "exit $code, expected 1" }
+        # Exiting from Invoke-GuardMain ends the wrapper before it says 'end'.
+        if ($out -match '(?m)^end\s*$') { $why += 'the run did not exit' }
+        $events = @(if (Test-Path $notes) { Get-Content $notes })
+        if ($events.Count -ne 1) { $why += "$($events.Count) events, expected 1" }
+        elseif ($events[0] -notlike 'Error|1002|error: *disk full*' -or $events[0] -notlike "*ended as 'stopped'*") { $why += "event '$($events[0])' lacks the failure or the text: ended as 'stopped'" }
+        $lines = @(if (Test-Path $log) { Get-Content $log | ConvertFrom-Json })
+        if ($lines.Count -ne $case.lines) { $why += "$($lines.Count) log lines, expected $($case.lines)" }
+        elseif ($lines.Count -eq 1 -and ($lines[0].result -ne 'error' -or "$($lines[0].message)" -notlike "*disk full*ended as 'stopped'*")) { $why += "log line '$($lines[0] | ConvertTo-Json -Compress)'" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] log failure: $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] log failure: $($case.name)" -ForegroundColor Green }
+    }
+}
+
+# A failed rotation is noted in the line it fails on, not in the lines after it:
+# the entry is reused for the heartbeat lines of one run. A wrapper shadows
+# Move-Item (it fails when the case says so, else it moves) and writes one
+# entry several times. The wrapper reads the log back itself: an oversized log
+# holds a filler of zero bytes before the first JSON line.
+$rotWrapper = Join-Path $work 'rotate-wrapper.ps1'
+Set-Content $rotWrapper @'
+param($Guard, $Log)
+$ErrorActionPreference = 'Stop'
+. $Guard
+$LogPath = $Log
+New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
+$global:failMove = $true
+function Move-Item {
+    param([string]$LiteralPath, [string]$Destination, [switch]$Force)
+    $global:moves++
+    if ($global:failMove) { throw 'sharing violation' }
+    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
+}
+if ((Get-Command Move-Item).CommandType -ne 'Function') { throw 'Move-Item is not the stand-in' }
+function Last-Note {
+    $line = @(Get-Content $Log | Where-Object { $_ -like '*{*' })[-1]
+    $json = $line.Substring($line.IndexOf('{')) | ConvertFrom-Json
+    if ($json.PSObject.Properties['log_rotate']) { 'note' } else { 'none' }
+}
+function Fill { [IO.File]::WriteAllBytes($Log, (New-Object byte[] (1MB + 1))) }
+$entry = @{ level = 'info'; result = 'idle' }
+$global:moves = 0
+Fill; Write-GuardLog $entry; "failed=$(Last-Note)"
+# The move works now: the next line rotates and carries no note.
+$global:failMove = $false
+Fill; Write-GuardLog $entry; "worked=$(Last-Note)"
+# A failed rotation, then the log shrinks on its own (a shipper, an admin): no rotation is tried, so no note.
+$global:failMove = $true
+Fill; Write-GuardLog $entry; "failedagain=$(Last-Note)"
+[IO.File]::WriteAllBytes($Log, [byte[]]@())
+$global:moves = 0
+Write-GuardLog $entry; "shrunk=$(Last-Note)"; "movesaftershrink=$($global:moves)"
+'end'
+'@
+$rotCases = @(
+    @{ key = 'failed'; want = 'note'; name = 'a failed rotation is noted in its line' }
+    @{ key = 'worked'; want = 'none'; name = 'a later rotation that works carries no note' }
+    @{ key = 'failedagain'; want = 'note'; name = 'a second failed rotation is noted again' }
+    @{ key = 'shrunk'; want = 'none'; name = 'a log that shrank on its own carries no note from before' }
+    @{ key = 'movesaftershrink'; want = '0'; name = 'no rotation is tried on a small log' }
+)
+foreach ($exe in $hosts) {
+    $log = Join-Path $work "rotate-$([guid]::NewGuid().ToString('N').Substring(0, 8))\elytraguard.log"
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $rotWrapper -Guard $guard -Log $log 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = 'Stop' }
+    foreach ($case in $rotCases) {
+        $why = @()
+        if ($code -ne 0 -or $out -notmatch '(?m)^end\s*$') { $why += "exit $code, the wrapper did not finish" }
+        $got = if ($out -match "(?m)^$($case.key)=(\S*)") { $Matches[1] } else { '?' }
+        if ($got -ne $case.want) { $why += "$($case.key) is '$got', expected '$($case.want)'" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] rotation note: $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] rotation note: $($case.name)" -ForegroundColor Green }
     }
 }
 
