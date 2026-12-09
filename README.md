@@ -80,6 +80,8 @@ Either way, the installer:
 - creates the log folder `C:\ProgramData\ElytraGuard`. Users can read it,
   but only SYSTEM and Administrators can write to it;
 - registers the `ElytraGuard` scheduled task.
+- registers the `ElytraGuard` event log source, so warnings and errors reach
+  the Application log.
 
 ## Is it working?
 
@@ -140,7 +142,8 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1               # keeps t
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -RemoveLogs   # also removes the record of Elytra's setup
 ```
 
-Elytra and WARDOGS are not touched.
+The uninstall removes the event log source too; events already written stay in
+the Application log. Elytra and WARDOGS are not touched.
 
 ## FAQ
 

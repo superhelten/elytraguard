@@ -154,7 +154,7 @@ function New-GuardFolder {
 # registered by install.ps1), where someone who never opens the log file sees
 # them. Never throws, and changes nothing else: the event log being missing,
 # full or closed to us must not fail a run or move when it stops Elytra. Not
-# written in a dry run, which is how the tests run, so they leave no events.
+# written in a dry run, so a rehearsal leaves no events.
 function Test-GuardEventSource { [Diagnostics.EventLog]::SourceExists($GuardEventSource) }
 function Write-GuardEventEntry {
     param([string]$Type, [int]$Id, [string]$Message)
