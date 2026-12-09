@@ -84,6 +84,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+# What accepting removed of the old record of an Elytra that is gone: 'file',
+# 'seal' or both. Update-Footprint sets it for Invoke-Guard's message.
+$script:RemovedRecord = @()
 
 $WardogsAppId = '1867240'
 $KnownGameProcesses = @('WardogsLauncher-Shipping', 'WardogsClient-Win64-Shipping')
@@ -429,8 +432,17 @@ function Update-Footprint {
         $dir = Get-Field $old 'dir'
         if ($AcceptElytraChanges -and ((Test-Path $BaselinePath) -or (Get-Seal))) {
             # Elytra is gone; accepting that means forgetting its old setup.
-            Remove-Item $BaselinePath -Force -ErrorAction SilentlyContinue
-            Remove-ItemProperty $StateKey -Name BaselineSha256 -ErrorAction SilentlyContinue
+            # A removal that fails throws, so the old record is never called gone.
+            $removed = @()
+            if (Test-Path $BaselinePath) {
+                Remove-Item $BaselinePath -Force -ErrorAction Stop
+                $removed += 'file'
+            }
+            if (Get-Seal) {
+                Remove-ItemProperty $StateKey -Name BaselineSha256 -ErrorAction Stop
+                $removed += 'seal'
+            }
+            $script:RemovedRecord = $removed
             $Entry.footprint = 'accepted'
         }
         elseif ($dir -and (Test-Path -LiteralPath $dir)) {
@@ -527,14 +539,20 @@ function Invoke-Guard {
     catch {
         $Entry.footprint = 'error'
         $Entry.level = 'warn'
-        Add-Message $Entry "Checking Elytra for changes failed: $($_.Exception.Message)"
         # When accepting, recording is the whole job: never report it as done.
+        # Invoke-GuardMain logs the thrown text, so it is not noted here too.
         if ($AcceptElytraChanges) { throw "Elytra's setup was not recorded: $($_.Exception.Message)" }
+        Add-Message $Entry "Checking Elytra for changes failed: $($_.Exception.Message)"
     }
     if (-not $svc) {
         if ($AcceptElytraChanges) {
             # Nothing to record; say so instead of ending without a word.
-            Write-Host $(if ($Entry['footprint'] -eq 'accepted') { "Elytra is not installed; its old record was removed: $BaselinePath" } else { 'Elytra is not installed, so there is nothing to record.' })
+            $gone = @($script:RemovedRecord) -join ','
+            Write-Host $(
+                if ($Entry['footprint'] -ne 'accepted') { 'Elytra is not installed, so there is nothing to record.' }
+                elseif ($gone -eq 'seal') { "Elytra is not installed; its old seal was removed from the registry: $StateKey" }
+                elseif ($gone -eq 'file,seal') { "Elytra is not installed; its old record and seal were removed: $BaselinePath" }
+                else { "Elytra is not installed; its old record was removed: $BaselinePath" })
             return 'accepted'
         }
         return 'no_service'
