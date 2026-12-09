@@ -169,7 +169,7 @@ function Write-GuardLog {
         try { Move-Item -LiteralPath $LogPath -Destination "$LogPath.1" -Force } catch { }
     }
     $Entry['time'] = (Get-Date).ToUniversalTime().ToString('o')
-    $Entry['version'] = '1.2.6'
+    $Entry['version'] = '1.2.7'
     # A manual -AcceptElytraChanges run says nothing about how often the task
     # starts the guard (it would log the default), and status.ps1 reads this field.
     if (-not $AcceptElytraChanges) { $Entry['interval_min'] = $IntervalMinutes }
