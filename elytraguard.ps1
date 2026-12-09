@@ -285,7 +285,13 @@ function Get-ElytraFootprint {
     $dacl = if ($LASTEXITCODE -eq 0) { (@($sd) | Where-Object { "$_".Trim() }) -join '' } else { '' }
     $recovery = ''
     $depends = ''
-    $reg = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($Service.Name)" -ErrorAction SilentlyContinue
+    # No such key is an empty answer; a key that cannot be read is an error. A
+    # footprint that quietly lacked its recovery actions would look like a change
+    # (and, once recorded, hide one). A throw is caught around Update-Footprint.
+    $reg = $null
+    try { $reg = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($Service.Name)" -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { }
+    catch { throw "could not read the service's registry key: $($_.Exception.Message)" }
     if (Get-Field $reg 'FailureActions') { $recovery = [Convert]::ToBase64String($reg.FailureActions) }
     if (Get-Field $reg 'DependOnService') { $depends = @($reg.DependOnService) -join ',' }
 
@@ -299,7 +305,20 @@ function Get-ElytraFootprint {
     if (-not $inWindows -and (Test-Path -LiteralPath $dir)) {
         # -LiteralPath, since a folder may hold [ ]. No -Include: Windows PowerShell 5.1 ignores it
         # together with -LiteralPath and -Recurse, so the extension is checked here.
-        $files = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue |
+        # A folder that cannot be listed is an error, not an empty folder: files
+        # that were only unreadable must not be reported as removed. Content\ is
+        # not part of the footprint and changes all the time (a folder deleted
+        # while it is read), so a read error there is not an error here.
+        $contentPrefix = "$($prefix)Content"
+        $listErr = $null
+        try { $listed = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable listErr) }
+        catch { throw "could not list Elytra's folder: $($_.Exception.Message)" }
+        $listFail = @($listErr | Where-Object {
+            $t = "$($_.TargetObject)"
+            -not ($t -and ($t -eq $contentPrefix -or $t.StartsWith("$contentPrefix\", [StringComparison]::OrdinalIgnoreCase)))
+        })
+        if ($listFail.Count -gt 0) { throw "could not list Elytra's folder: $($listFail[0].Exception.Message)" }
+        $files = @($listed |
             Where-Object { $_.Extension -in '.exe', '.dll', '.sys' } |
             Where-Object { -not $_.FullName.StartsWith("$($prefix)Content\", [StringComparison]::OrdinalIgnoreCase) } |
             Sort-Object FullName | ForEach-Object {
@@ -326,7 +345,11 @@ function Get-ElytraFootprint {
     foreach ($d in Get-CimInstance Win32_SystemDriver) {
         if (& $isElytra "$($d.Name) $($d.DisplayName)" $d.PathName) { $related += "driver:$($d.Name)" }
     }
-    foreach ($t in Get-ScheduledTask -ErrorAction SilentlyContinue) {
+    # No tasks is an empty list; a Task Scheduler that cannot be read is an error,
+    # or every Elytra task would look removed.
+    try { $tasks = @(Get-ScheduledTask -ErrorAction Stop) }
+    catch { throw "could not list scheduled tasks: $($_.Exception.Message)" }
+    foreach ($t in $tasks) {
         $exec = @($t.Actions | ForEach-Object { Get-Field $_ 'Execute' }) -join ' '
         if (& $isElytra $t.TaskName $exec) { $related += "task:$($t.TaskPath)$($t.TaskName)" }
     }

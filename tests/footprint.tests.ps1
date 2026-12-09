@@ -204,6 +204,113 @@ if (-not $fp.dir_in_windows -or @($fp.files).Count) {
 }
 else { Write-Host "pass [$exe] no inventory of the Windows folder" -ForegroundColor Green }
 
+# A read that fails is not "gone". Each of the three reads that used to be
+# silent (the service's registry key, Elytra's folder, the scheduled tasks) is
+# made to fail in turn, as a denied folder or an unreachable Task Scheduler
+# would. The footprint must throw instead of coming back without the files,
+# tasks or settings; through Invoke-Guard that is footprint 'error' plus a
+# warning, the run still ends as it would, and neither the baseline nor its seal
+# moves. With the failure gone again the same record still matches ('same').
+$work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-readfail-$PID"
+New-Item -ItemType Directory -Force $work | Out-Null
+Set-Content (Join-Path $work 'service.exe') 'not really a program'
+Set-Content (Join-Path $work 'helper.dll') 'not really a library'
+$BaselinePath = Join-Path $work 'elytra-baseline.json'
+$StateKey = "HKCU:\Software\ElytraGuardTests\readfail-$PID"
+$script:readFailSvc = [pscustomobject]@{
+    Name = 'ElytraGuardTestNoSuchService'; PathName = "`"$(Join-Path $work 'service.exe')`""
+    StartMode = 'Manual'; StartName = 'LocalSystem'; ServiceType = 'Own Process'; State = 'Stopped'
+}
+$shadows = [ordered]@{
+    'Get-ScheduledTask' = { [CmdletBinding()] param() Write-Error 'The Task Scheduler service is unavailable.' }
+    'Get-ChildItem'     = { [CmdletBinding()] param([string]$LiteralPath, [switch]$Recurse, [switch]$File) Write-Error "Access to the path '$LiteralPath' is denied." }
+    'Get-ItemProperty'  = {
+        [CmdletBinding()] param([Parameter(Position = 0)][string]$Path)
+        if ($Path -like '*\Services\*') { Write-Error 'Requested registry access is not allowed.'; return }
+        Microsoft.PowerShell.Management\Get-ItemProperty -Path $Path
+    }
+}
+$realGetService = (Get-Item function:Get-ElytraService).ScriptBlock
+New-Item function:Get-ElytraService -Value { $script:readFailSvc } -Force | Out-Null
+$why = @()
+try {
+    $e = @{ level = 'info' }
+    Update-Footprint $e $script:readFailSvc
+    if ($e['footprint'] -ne 'recorded') { $why += "first record: footprint '$($e['footprint'])', $($e['message'])" }
+    $baselineBefore = (Get-FileHash $BaselinePath -Algorithm SHA256).Hash
+    $sealBefore = Get-Seal
+    foreach ($cmdlet in $shadows.Keys) {
+        New-Item "function:$cmdlet" -Value $shadows[$cmdlet] -Force | Out-Null
+        try {
+            $threw = ''
+            try { Get-ElytraFootprint $script:readFailSvc $null | Out-Null } catch { $threw = $_.Exception.Message }
+            if (-not $threw) { $why += "$cmdlet failing: Get-ElytraFootprint carried on without it" }
+            $e = @{ level = 'info' }
+            $result = Invoke-Guard $e
+        }
+        finally { Remove-Item "function:$cmdlet" }
+        if ($result -ne 'idle') { $why += "$cmdlet failing: the run ended '$result', not as usual ('idle')" }
+        if ($e['footprint'] -ne 'error') { $why += "$cmdlet failing: footprint '$($e['footprint'])', expected 'error'" }
+        if ($e.level -ne 'warn' -or "$($e['message'])" -notlike 'Checking Elytra for changes failed: could not*') {
+            $why += "$cmdlet failing: level '$($e.level)', message '$($e['message'])'"
+        }
+        if ((Get-FileHash $BaselinePath -Algorithm SHA256).Hash -ne $baselineBefore -or (Get-Seal) -ne $sealBefore) {
+            $why += "$cmdlet failing: the baseline or its seal changed"
+        }
+        $e = @{ level = 'info' }
+        Update-Footprint $e $script:readFailSvc
+        if ($e['footprint'] -ne 'same') { $why += "after $cmdlet worked again: footprint '$($e['footprint'])', $($e['message'])" }
+    }
+}
+finally {
+    New-Item function:Get-ElytraService -Value $realGetService -Force | Out-Null
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $StateKey -Recurse -ErrorAction SilentlyContinue
+}
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] a failed read is an error, not a removal" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] a failed read is an error, not a removal" -ForegroundColor Green }
+
+# Content\ is not part of the footprint and changes all the time, so a read
+# error that names a path under it (a folder deleted while it was listed) must
+# not turn the footprint into an error; the same error elsewhere still does.
+$work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-content-$PID"
+New-Item -ItemType Directory -Force $work | Out-Null
+Set-Content (Join-Path $work 'service.exe') 'not really a program'
+$script:contentSvc = [pscustomobject]@{
+    Name = 'ElytraGuardTestNoSuchService'; PathName = "`"$(Join-Path $work 'service.exe')`""
+    StartMode = 'Manual'; StartName = 'LocalSystem'; ServiceType = 'Own Process'; State = 'Stopped'
+}
+$script:errTarget = Join-Path $work 'Content\gone'
+$why = @()
+try {
+    New-Item function:Get-ChildItem -Value {
+        [CmdletBinding()] param([string]$LiteralPath, [switch]$Recurse, [switch]$File)
+        Write-Error -Message 'Could not find a part of the path.' -TargetObject $script:errTarget
+        Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Recurse -File
+    } -Force | Out-Null
+    $threw = ''
+    try { Get-ElytraFootprint $script:contentSvc $null | Out-Null } catch { $threw = $_.Exception.Message }
+    if ($threw) { $why += "an error under Content\ made the footprint fail: $threw" }
+    $script:errTarget = Join-Path $work 'bin\gone'
+    $threw = ''
+    try { Get-ElytraFootprint $script:contentSvc $null | Out-Null } catch { $threw = $_.Exception.Message }
+    if (-not $threw) { $why += 'an error outside Content\ did not make the footprint fail' }
+}
+finally {
+    Remove-Item function:Get-ChildItem -ErrorAction SilentlyContinue
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] a read error under Content\ is not a footprint error" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] a read error under Content\ is not a footprint error" -ForegroundColor Green }
+
 # Elytra's service gone but its folder left behind: a warning, which
 # accepting clears by forgetting the old setup.
 $work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-gone-$PID"
