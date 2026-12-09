@@ -70,6 +70,8 @@ function Read-LogLines([string]$Path, [int]$Tail) {
 $problems = @()
 $lines = @()
 
+$ran = $false
+$running = $false
 try {
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
     $info = $task | Get-ScheduledTaskInfo
@@ -82,6 +84,7 @@ try {
     # Windows reports a task that never ran as 1999-11-30.
     $ran = $info.LastRunTime -is [datetime] -and $info.LastRunTime.Year -ge 2000
     # While it runs, LastRunTime is when the current run started.
+    $running = $result -eq 267009
     if ($ran) { $taskNote += $(if ($result -eq 267009) { ", started $(Format-When $info.LastRunTime)" } else { ", last run $(Format-When $info.LastRunTime)" }) }
     # 0, 267009 (running now) and 267011 (has not run yet) are not failures.
     $taskNote += switch ($result) {
@@ -115,7 +118,9 @@ catch {
 }
 
 if (-not (Test-Path -LiteralPath $LogPath)) {
-    $problems += "No log at $LogPath. Is ElytraGuard installed?"
+    # A task that has run, or runs now, did not fail to be installed: say so.
+    $problems += if ($ran -or $running) { "The task has run, but there is no log at $LogPath. Is the log path different from the default?" }
+        else { "No log at $LogPath. Is ElytraGuard installed?" }
 }
 else {
     $lines = @(Read-LogLines $LogPath 200)
@@ -124,7 +129,11 @@ else {
     if ($lines.Count -lt 200 -and (Test-Path -LiteralPath "$LogPath.1")) {
         $lines = @(Read-LogLines "$LogPath.1" (200 - $lines.Count)) + $lines
     }
-    if (-not $lines) { $problems += 'The log is empty; the guard has not run yet.' }
+    if (-not $lines) {
+        $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet.' }
+            elseif ($ran) { 'The log is empty, although the task has run. Did the guard fail before it wrote a line? Run it by hand to see the error.' }
+            else { 'The log is empty; the guard has not run yet.' }
+    }
 }
 
 $last = if ($lines) { $lines[-1] } else { $null }
