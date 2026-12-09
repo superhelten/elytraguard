@@ -51,7 +51,7 @@ $LogDir = Join-Path $env:ProgramData 'ElytraGuard'
 # runs again right before Set-Acl, as a user can make the folder in between
 # (while the task stops and the files are copied).
 function Assert-LogDirSafe {
-    if (-not (Test-Path $LogDir)) { return }
+    if (-not (Test-Path -LiteralPath $LogDir)) { return }
     $existing = Get-Item -LiteralPath $LogDir -Force
     $owner = (Get-Acl -LiteralPath $LogDir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -91,7 +91,7 @@ catch {
 # The task runs as SYSTEM, so the script must not be writable by normal users.
 # Program Files already grants Users read/execute only.
 New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) $BinDir -Force }
+foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $BinDir -Force }
 
 # Log folder: SYSTEM and Administrators write, Users read (so a log shipper
 # running as the user can read it).
@@ -130,7 +130,7 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -S
 $LogPath = Join-Path $LogDir 'elytraguard.log'
 function Get-LastLogLine {
     # The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
-    try { if (Test-Path $LogPath) { Get-Content $LogPath -Tail 1 -Encoding UTF8 -ErrorAction Stop } } catch { }
+    try { if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath -Tail 1 -Encoding UTF8 -ErrorAction Stop } } catch { }
 }
 
 # Setup shows status.ps1 right after this. On a reinstall the log still ends

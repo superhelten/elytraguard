@@ -94,7 +94,7 @@ catch {
     }
 }
 
-if (-not (Test-Path $LogPath)) {
+if (-not (Test-Path -LiteralPath $LogPath)) {
     $problems += "No log at $LogPath. Is ElytraGuard installed?"
 }
 else {

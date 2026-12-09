@@ -79,7 +79,7 @@ function Get-ElytraGuardTree([string]$Path) {
 }
 
 function Remove-ElytraGuardFolder([string]$Path, [switch]$SetupOwnsRoot) {
-    if (-not (Test-Path $Path)) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
     $rootItem = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if ($rootItem -and (Test-ElytraGuardLink $rootItem)) {
         # Not recursive: only the link goes.
@@ -95,10 +95,10 @@ function Remove-ElytraGuardFolder([string]$Path, [switch]$SetupOwnsRoot) {
             continue
         }
         if ($item.PSIsContainer -and (Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) { continue }
-        Remove-Item $item.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
     }
-    if (-not (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) { Remove-Item $Path -Force -ErrorAction SilentlyContinue }
-    if (-not (Test-Path $Path)) { return }
+    if (-not (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
     $root = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
     $left = @(Get-ElytraGuardTree $Path | Where-Object { (-not $_.PSIsContainer) -or (Test-ElytraGuardLink $_) } |
         Where-Object { -not ($SetupOwnsRoot -and $_.Name -like 'unins*' -and [IO.Path]::GetDirectoryName($_.FullName).TrimEnd('\', '/') -eq $root) })
