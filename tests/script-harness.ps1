@@ -50,9 +50,12 @@ function Get-ScheduledTask {
     [pscustomobject]@{ TaskName = 'ElytraGuard'; State = $state }
 }
 function Stop-ScheduledTask {
-    Add-Call 'Stop-ScheduledTask' $args
+    # Advanced, so -ErrorAction acts as on the real cmdlet: a stop that fails is
+    # an error that -ErrorAction Stop throws and SilentlyContinue swallows.
+    [CmdletBinding()] param([string]$TaskName)
+    Add-Call 'Stop-ScheduledTask' @('-TaskName', $TaskName)
     # stopError: the scenario's text for a stop that fails.
-    if ($global:EGT.PSObject.Properties['stopError']) { throw $global:EGT.stopError; return }
+    if ($global:EGT.PSObject.Properties['stopError']) { Write-Error $global:EGT.stopError; return }
     $global:stopped = $true
 }
 function Unregister-ScheduledTask { Add-Call 'Unregister-ScheduledTask' $args }

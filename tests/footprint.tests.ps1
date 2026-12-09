@@ -608,6 +608,7 @@ function New-InstalledFiles([string]$dir) {
     New-Item $igKey -Force | Out-Null
 }
 $stuck = 'WARNING: The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
+$noStop = 'WARNING: Could not stop the ElytraGuard task (access denied); removing it anyway.'
 $unCases = @(
     @{ name = 'no task: keeps the logs and the seal'; task = 'absent'; calls = @()
         gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log', 'pd\ElytraGuard\elytra-baseline.json'); key = $true }
@@ -615,7 +616,9 @@ $unCases = @(
         gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log'); key = $true }
     @{ name = 'idle task is removed'; task = 'ready'; calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask')
         gone = @('pf\ElytraGuard'); kept = @('pd\ElytraGuard\elytraguard.log'); key = $true }
-    @{ name = 'task that will not stop: warns after 30 seconds, removes anyway'; task = 'stuck'; warn = $stuck
+    @{ name = 'task that will not stop: warns after 30 seconds, removes anyway'; task = 'stuck'; warn = $stuck; wait = $true
+        calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask'); gone = @('pf\ElytraGuard'); kept = @(); key = $true }
+    @{ name = 'a stop that fails: says so, does not wait, removes anyway'; task = 'running'; warn = $noStop; stopError = 'access denied'
         calls = @('Stop-ScheduledTask', 'Unregister-ScheduledTask'); gone = @('pf\ElytraGuard'); kept = @(); key = $true }
     @{ name = '-RemoveLogs removes the logs and the seal too'; task = 'absent'; params = @{ RemoveLogs = $true }; calls = @()
         gone = @('pf\ElytraGuard', 'pd\ElytraGuard'); kept = @(); key = $false }
@@ -625,16 +628,20 @@ foreach ($c in $unCases) {
         param($dir, $why)
         New-InstalledFiles $dir
         $params = if ($c['params']) { $c['params'] } else { @{} }
-        $r = Invoke-Harness $dir 'uninstall.ps1' $params @{ task = $c.task }
+        $scenario = @{ task = $c.task }
+        if ($c['stopError']) { $scenario['stopError'] = $c['stopError'] }
+        $r = Invoke-Harness $dir 'uninstall.ps1' $params $scenario
         if ($r.error) { $why.Add("error: $($r.error)") }
         $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
         if (($names -join ',') -ne ($c.calls -join ',')) { $why.Add("calls '$($names -join ',')', wanted '$($c.calls -join ',')'") }
         if ($r.lines -notcontains 'ElytraGuard removed.') { $why.Add("report: $($r.lines -join ' | ')") }
         if ($c['warn'] -and $r.lines -notcontains $c['warn']) { $why.Add("no warning: $($r.lines -join ' | ')") }
         if (-not $c['warn'] -and (Test-AnyContains $r.lines 'WARNING')) { $why.Add('unexpected warning') }
+        if ($c['warn'] -ne $stuck -and (Test-AnyContains $r.lines 'did not stop')) { $why.Add('said the task did not stop within 30 seconds') }
         # The wait is on the fake clock: 30 s for a task that will not stop (the
-        # deadline, in 0.5 s steps), less for one that stops, none without a task.
-        if ($c['warn']) { if ($r.clock -lt 30 -or $r.clock -ge 31) { $why.Add("the clock moved $($r.clock) s, expected 30") } }
+        # deadline, in 0.5 s steps), less for one that stops or whose stop fails,
+        # none without a task.
+        if ($c['wait']) { if ($r.clock -lt 30 -or $r.clock -ge 31) { $why.Add("the clock moved $($r.clock) s, expected 30") } }
         elseif ($r.clock -ge 30) { $why.Add("the clock moved $($r.clock) s, expected under 30") }
         foreach ($f in $c.gone) { if (Test-Path "$dir\$f") { $why.Add("$f still there") } }
         foreach ($f in $c.kept) { if (-not (Test-Path "$dir\$f")) { $why.Add("$f was removed") } }
