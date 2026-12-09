@@ -130,6 +130,25 @@ $cases = @(
         want = @("1 warning in the last hour. Latest: Caf${eAcute} not found")
     }
     @{
+        # The warning window follows the silent limit (3 x 30 = 90 min), so a
+        # warning from 70 min ago is still shown while the guard is not silent.
+        name = 'a warning older than an hour is shown with a 30 min interval'
+        log  = { @((Line 70 game_running ($playing + @{ level = 'warn'; message = 'WARDOGS install folder not found'; interval_min = 30 })),
+                 (Line 0.5 idle ($idle + @{ interval_min = 30 }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', '1 warning in the last 90 minutes. Latest: WARDOGS install folder not found')
+        not  = @('in the last hour', 'has not run')
+    }
+    @{
+        # With the default interval the window stays at one hour.
+        name = 'a warning older than an hour is not shown with a 5 min interval'
+        log  = { @((Line 70 game_running ($playing + @{ level = 'warn'; message = 'WARDOGS install folder not found'; interval_min = 5 })),
+                 (Line 0.5 idle ($idle + @{ interval_min = 5 }))) }
+        exit = 0
+        want = @('ElytraGuard: OK')
+        not  = @('NOT OK', 'in the last')
+    }
+    @{
         name = 'Elytra not installed'
         log  = { @((Line 1 no_service @{ service = $null })) }
         exit = 0
