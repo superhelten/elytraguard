@@ -542,7 +542,15 @@ $service = [pscustomobject]@{ Name = 'Elytra.Test'; State = 'Running'; ProcessId
 function Get-ElytraService { if ($failing -contains 'lookup') { throw 'service lookup failed' }; if ($failing -contains 'nosvc') { return $null }; $service }
 # The footprint check has its own tests; here it must not read the machine.
 # forgot: accepting has just removed the record of an Elytra that is gone.
-function Update-Footprint { param($Entry, $Svc) if ($failing -contains 'forgot') { $Entry.footprint = 'accepted' } }
+# forgotseal / forgotboth: the same, but what was removed was the seal only, or the file and the seal.
+# footfail: the check itself fails.
+function Update-Footprint {
+    param($Entry, $Svc)
+    if ($failing -contains 'footfail') { throw 'footprint check broke' }
+    if ($failing -contains 'forgot') { $Entry.footprint = 'accepted'; $script:RemovedRecord = @('file') }
+    if ($failing -contains 'forgotseal') { $Entry.footprint = 'accepted'; $script:RemovedRecord = @('seal') }
+    if ($failing -contains 'forgotboth') { $Entry.footprint = 'accepted'; $script:RemovedRecord = @('file', 'seal') }
+}
 # nodate: the start time cannot be read. noproc: the service's process is not listed.
 function Get-CimInstance {
     param($ClassName)
@@ -636,6 +644,33 @@ $mainCases = @(
         calls = @(); inOutput = 'Elytra is not installed; its old record was removed'; absent = 'service'
     }
     @{
+        # Only the seal was there: the message must not talk of a file.
+        name = 'accept: without Elytra it says only the seal was removed'
+        fail = 'nosvc,forgotseal'; accept = $true; exit = 0; end = $true; result = 'accepted'; level = 'info'
+        calls = @(); inOutput = 'its old seal was removed from the registry'; notInOutput = 'old record'; absent = 'service'
+    }
+    @{
+        name = 'accept: without Elytra it says the file and the seal were removed'
+        fail = 'nosvc,forgotboth'; accept = $true; exit = 0; end = $true; result = 'accepted'; level = 'info'
+        calls = @(); inOutput = 'its old record and seal were removed'; absent = 'service'
+    }
+    @{
+        # The failure text is in the message once: the throw carries it.
+        name = 'error: accepting when the check fails says why once'
+        fail = 'footfail'; accept = $true; exit = 1; result = 'error'; level = 'error'
+        message = "Elytra's setup was not recorded: footprint check broke"
+        calls = 'get Elytra.Service'; inOutput = 'footprint check broke'
+        out = @{ footprint = 'error' }
+    }
+    @{
+        # Not accepting: the failure is only a warning, and the guard still stops.
+        name = 'warn: a failed check is noted once and the guard goes on'
+        fail = 'footfail'; exit = 0; end = $true; result = 'stopped'; level = 'warn'
+        message = 'Checking Elytra for changes failed: footprint check broke'
+        calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test', 'wait Stopped 30'
+        out = @{ footprint = 'error'; service_state = 'Stopped' }
+    }
+    @{
         name = 'error: before a service is found the configured name is used'
         fail = 'lookup'; exit = 1; result = 'error'; level = 'error'; message = 'service lookup failed'
         calls = 'get Elytra.Service'
@@ -678,6 +713,7 @@ foreach ($exe in $hosts) {
         if ($ended -ne [bool]$case.end) { $why += "the wrapper's 'end' is $(if ($case.end) { 'missing' } else { 'there' })" }
         if (($got -join '|') -ne ($case.calls -join '|')) { $why += "calls '$($got -join ' | ')', expected '$($case.calls -join ' | ')'" }
         if ($case.inOutput -and -not $out.Contains($case.inOutput)) { $why += "output lacks '$($case.inOutput)'" }
+        if ($case.notInOutput -and $out.Contains($case.notInOutput)) { $why += "output says '$($case.notInOutput)'" }
         # Dot-sourcing must have run nothing: one line, from Invoke-GuardMain.
         if ($lines.Count -ne 1) { $why += "$($lines.Count) log lines, expected 1" }
         else {

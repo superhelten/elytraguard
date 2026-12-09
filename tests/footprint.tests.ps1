@@ -233,6 +233,55 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] Elytra gone, folder left behind" -ForegroundColor Green }
 
+# Elytra gone, accepting: what is reported removed is what was there. Only the
+# seal (no file) names no file; file and seal name both; a removal that fails
+# makes accepting fail instead of reporting the record gone.
+$work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-forget-$PID"
+New-Item -ItemType Directory -Force $work | Out-Null
+$BaselinePath = Join-Path $work 'elytra-baseline.json'
+$StateKey = "HKCU:\Software\ElytraGuardTests\forget-$PID"
+$why = @()
+$AcceptElytraChanges = $true
+try {
+    $script:RemovedRecord = @('not set')
+    Set-Seal 'ABC123'
+    $e = @{ level = 'info' }
+    Update-Footprint $e $null
+    if ($e['footprint'] -ne 'accepted') { $why += "seal only: footprint '$($e['footprint'])'" }
+    if ((@($script:RemovedRecord) -join ',') -ne 'seal') { $why += "seal only: removed '$(@($script:RemovedRecord) -join ',')', expected 'seal'" }
+    if (Get-Seal) { $why += 'seal only: the seal is still there' }
+
+    Set-Content $BaselinePath '{}'
+    $script:RemovedRecord = @('not set')
+    Set-Seal 'ABC123'
+    $e = @{ level = 'info' }
+    Update-Footprint $e $null
+    if ((@($script:RemovedRecord) -join ',') -ne 'file,seal') { $why += "file and seal: removed '$(@($script:RemovedRecord) -join ',')', expected 'file,seal'" }
+    if ((Test-Path $BaselinePath) -or (Get-Seal)) { $why += 'file and seal: something is still there' }
+
+    # A file somebody holds open without Delete sharing can't be removed.
+    Set-Content $BaselinePath '{}'
+    $script:RemovedRecord = @('not set')
+    Set-Seal 'ABC123'
+    $e = @{ level = 'info' }
+    $holder = [IO.File]::Open($BaselinePath, 'Open', 'Read', 'None')
+    $threw = $false
+    try { Update-Footprint $e $null } catch { $threw = $true }
+    finally { $holder.Dispose() }
+    if (-not $threw) { $why += 'a file that cannot be removed did not stop accepting' }
+    if ($e['footprint'] -eq 'accepted') { $why += 'a file that cannot be removed was called accepted' }
+    if (-not (Test-Path $BaselinePath)) { $why += 'the held file is gone' }
+}
+finally { $AcceptElytraChanges = $false }
+Remove-Item $work -Recurse -Force
+Remove-Item $StateKey -Recurse -ErrorAction SilentlyContinue
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] Elytra gone, accepting names what it removed" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] Elytra gone, accepting names what it removed" -ForegroundColor Green }
+
 # A baseline holding non-ASCII letters in its paths, saved as UTF-8 without a
 # BOM (what PowerShell 7 writes; Windows PowerShell 5.1 writes a BOM): reading
 # it back must not garble the paths, or Elytra looks changed on every run. Also
