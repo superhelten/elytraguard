@@ -306,9 +306,18 @@ function Get-ElytraFootprint {
         # -LiteralPath, since a folder may hold [ ]. No -Include: Windows PowerShell 5.1 ignores it
         # together with -LiteralPath and -Recurse, so the extension is checked here.
         # A folder that cannot be listed is an error, not an empty folder: files
-        # that were only unreadable must not be reported as removed.
-        try { $listed = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction Stop) }
+        # that were only unreadable must not be reported as removed. Content\ is
+        # not part of the footprint and changes all the time (a folder deleted
+        # while it is read), so a read error there is not an error here.
+        $contentPrefix = "$($prefix)Content"
+        $listErr = $null
+        try { $listed = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable listErr) }
         catch { throw "could not list Elytra's folder: $($_.Exception.Message)" }
+        $listFail = @($listErr | Where-Object {
+            $t = "$($_.TargetObject)"
+            -not ($t -and ($t -eq $contentPrefix -or $t.StartsWith("$contentPrefix\", [StringComparison]::OrdinalIgnoreCase)))
+        })
+        if ($listFail.Count -gt 0) { throw "could not list Elytra's folder: $($listFail[0].Exception.Message)" }
         $files = @($listed |
             Where-Object { $_.Extension -in '.exe', '.dll', '.sys' } |
             Where-Object { -not $_.FullName.StartsWith("$($prefix)Content\", [StringComparison]::OrdinalIgnoreCase) } |

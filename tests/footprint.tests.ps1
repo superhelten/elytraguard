@@ -274,6 +274,43 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] a failed read is an error, not a removal" -ForegroundColor Green }
 
+# Content\ is not part of the footprint and changes all the time, so a read
+# error that names a path under it (a folder deleted while it was listed) must
+# not turn the footprint into an error; the same error elsewhere still does.
+$work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-content-$PID"
+New-Item -ItemType Directory -Force $work | Out-Null
+Set-Content (Join-Path $work 'service.exe') 'not really a program'
+$script:contentSvc = [pscustomobject]@{
+    Name = 'ElytraGuardTestNoSuchService'; PathName = "`"$(Join-Path $work 'service.exe')`""
+    StartMode = 'Manual'; StartName = 'LocalSystem'; ServiceType = 'Own Process'; State = 'Stopped'
+}
+$script:errTarget = Join-Path $work 'Content\gone'
+$why = @()
+try {
+    New-Item function:Get-ChildItem -Value {
+        [CmdletBinding()] param([string]$LiteralPath, [switch]$Recurse, [switch]$File)
+        Write-Error -Message 'Could not find a part of the path.' -TargetObject $script:errTarget
+        Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Recurse -File
+    } -Force | Out-Null
+    $threw = ''
+    try { Get-ElytraFootprint $script:contentSvc $null | Out-Null } catch { $threw = $_.Exception.Message }
+    if ($threw) { $why += "an error under Content\ made the footprint fail: $threw" }
+    $script:errTarget = Join-Path $work 'bin\gone'
+    $threw = ''
+    try { Get-ElytraFootprint $script:contentSvc $null | Out-Null } catch { $threw = $_.Exception.Message }
+    if (-not $threw) { $why += 'an error outside Content\ did not make the footprint fail' }
+}
+finally {
+    Remove-Item function:Get-ChildItem -ErrorAction SilentlyContinue
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] a read error under Content\ is not a footprint error" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] a read error under Content\ is not a footprint error" -ForegroundColor Green }
+
 # Elytra's service gone but its folder left behind: a warning, which
 # accepting clears by forgetting the old setup.
 $work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-gone-$PID"
