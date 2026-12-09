@@ -492,8 +492,24 @@ function Save-Baseline {
     New-GuardFolder (Split-Path $BaselinePath) $Entry
     $tmp = "$BaselinePath.tmp"
     $Footprint | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    Move-Item -LiteralPath $tmp -Destination $BaselinePath -Force
-    Set-Seal (Get-FileHash -LiteralPath $BaselinePath -Algorithm SHA256).Hash
+    # The seal goes first: the move leaves the same bytes, and a seal that
+    # cannot be written must not leave a new baseline next to the old seal,
+    # which every later run would blame on someone outside. A failed write
+    # changes nothing, so the old baseline and its seal stay as they were.
+    $oldSeal = Get-Seal
+    try { Set-Seal (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash }
+    catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "could not write the seal to $StateKey (the old record was kept): $($_.Exception.Message)"
+    }
+    try { Move-Item -LiteralPath $tmp -Destination $BaselinePath -Force }
+    catch {
+        # The old baseline is still in place, so its seal goes back with it.
+        $moveError = $_.Exception.Message
+        try { if ($oldSeal) { Set-Seal $oldSeal } else { Remove-ItemProperty $StateKey -Name BaselineSha256 -ErrorAction Stop } }
+        catch { $moveError += "; its old seal could not be put back either: $($_.Exception.Message)" }
+        throw $moveError
+    }
 }
 
 # Why the baseline can't be trusted, or '' if it can. No baseline and no seal
