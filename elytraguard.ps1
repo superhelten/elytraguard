@@ -522,7 +522,11 @@ function Invoke-Guard {
         if ($AcceptElytraChanges) { throw "Elytra's setup was not recorded: $($_.Exception.Message)" }
     }
     if (-not $svc) {
-        if ($AcceptElytraChanges) { return 'accepted' }
+        if ($AcceptElytraChanges) {
+            # Nothing to record; say so instead of ending without a word.
+            Write-Host $(if ($Entry['footprint'] -eq 'accepted') { "Elytra is not installed; its old record was removed: $BaselinePath" } else { 'Elytra is not installed, so there is nothing to record.' })
+            return 'accepted'
+        }
         return 'no_service'
     }
     $Entry.service = $svc.Name
@@ -582,7 +586,8 @@ function Invoke-GuardMain {
     catch {
         $entry.level = 'error'
         $entry.result = 'error'
-        $entry.message = $_.Exception.Message
+        # Keep what the run noted before it failed (the missing game folder, say).
+        Add-Message $entry $_.Exception.Message
         $name = if ($entry.ContainsKey('service')) { $entry.service } else { $ServiceName }
         try { $entry.service_state = [string](Get-Service -Name $name -ErrorAction Stop).Status } catch { }
         try { Write-GuardLog $entry } catch { }
