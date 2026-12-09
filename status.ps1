@@ -119,7 +119,8 @@ catch {
 
 if (-not (Test-Path -LiteralPath $LogPath)) {
     # A task that has run, or runs now, did not fail to be installed: say so.
-    $problems += if ($ran -or $running) { "The task has run, but there is no log at $LogPath. Is the log path different from the default?" }
+    $problems += if ($running) { "No log at $LogPath yet: the task is running now and has not written one. Check again shortly." }
+        elseif ($ran) { "The task has run, but there is no log at $LogPath. See Event Viewer > Application, source ElytraGuard." }
         else { "No log at $LogPath. Is ElytraGuard installed?" }
 }
 else {
