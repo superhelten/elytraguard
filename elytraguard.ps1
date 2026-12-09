@@ -158,7 +158,12 @@ function Write-GuardLog {
     }
     # New-GuardFolder throws for a link made since the check above: skip then too.
     try { New-GuardFolder (Split-Path $LogPath) $Entry }
-    catch { Write-Warning "Log not written: $($_.Exception.Message)"; return }
+    catch {
+        # Only the link case skips the log; any other failure throws as before.
+        if ($_.Exception.Message -notlike '*is a link (reparse point)*') { throw }
+        Write-Warning "Log not written: $($_.Exception.Message)"
+        return
+    }
     if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.
         try { Move-Item $LogPath "$LogPath.1" -Force } catch { }

@@ -57,7 +57,10 @@ function Assert-LogDirSafe {
     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "Refusing to install: $LogDir is a link (reparse point), not a plain folder. Remove it and run the installer again."
     }
-    if ($owner -notin 'S-1-5-32-544', 'S-1-5-18') {
+    # The installing admin may own a folder made in this run (Windows can set the
+    # creator as default owner instead of Administrators); that is not a threat.
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($owner -notin 'S-1-5-32-544', 'S-1-5-18', $me) {
         throw "Refusing to install: $LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
     }
 }
