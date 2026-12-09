@@ -22,7 +22,12 @@ function Get-Description($entry) {
             if ($entry.PSObject.Properties['after_game_s']) { $text += " $($entry.after_game_s) s later" }
             $text
         }
-        'idle'         { 'Nothing to do, Elytra already stopped' }
+        'idle'         {
+            # The guard logs idle for every state but Running (StopPending, Paused, ...).
+            $s = $entry.PSObject.Properties['service_state']
+            if ($s -and $s.Value -and $s.Value -ne 'Stopped') { "Nothing to do, Elytra was not running ($($s.Value))" }
+            else { 'Nothing to do, Elytra already stopped' }
+        }
         'grace'        {
             # No uptime_min: the guard could not read when the service started, and
             # it then stays in grace on every run (it never stops Elytra).
@@ -220,7 +225,8 @@ if ($last) {
     foreach ($l in $lines) {
         # A routine "same" check counts as nothing new; recording or updating the baseline does.
         $fp = if ($l.footprint -ne 'same') { $l.footprint }
-        $key = "$($l.result)|$($l.level)|$($l.message)|$fp|$([bool]$l.PSObject.Properties['uptime_min'])"
+        $idleState = if ($l.result -eq 'idle') { $l.service_state }
+        $key = "$($l.result)|$($l.level)|$($l.message)|$fp|$([bool]$l.PSObject.Properties['uptime_min'])|$idleState"
         if ($groups -and $groups[-1].key -eq $key) {
             $groups[-1].end = $l.when
             $groups[-1].count++
