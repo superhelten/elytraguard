@@ -183,17 +183,30 @@ do {
 } while ($last -eq $before -and (Get-Date) -lt $deadline)
 
 $info = Get-ScheduledTaskInfo -TaskName $TaskName
-$runState = switch ($info.LastTaskResult) {
+# The result is unsigned on Windows, but some hosts hand it over signed
+# (-2147216609 is 2147750687): compare it as a positive number, as status.ps1 does.
+$taskResult = [long]$info.LastTaskResult
+if ($taskResult -lt 0) { $taskResult += 4294967296 }
+$runState = switch ($taskResult) {
     0 { 'finished' }
     267009 {
         if ($last -match '"result":\s*"game_running"') { 'still running (it keeps running while WARDOGS is open)' }
         else { 'still running' }
     }
     267011 { 'not started yet' }
-    default { "exited with code $_" }
+    default { "exited with code $taskResult" }
 }
 Write-Host "ElytraGuard installed. First run: $runState"
 if ($last -ne $before) { Write-Host "First run logged: $last" }
-else { Write-Host 'The first run has not written to the log after 60 seconds; the status may show an older check until it does.' }
+else {
+    # A run that has ended will not log later; one that is going or has not started may.
+    $noLog = switch ($taskResult) {
+        267009 { 'The first run is still running and has not written to the log after 60 seconds; the status may show an older check until it does.' }
+        267011 { 'The first run has not started after 60 seconds, so it has not written to the log; the status may show an older check until it does.' }
+        0 { "The first run finished without writing to the log; the status may show an older check until the next run (every $IntervalMinutes minutes)." }
+        default { "The first run exited with code $taskResult without writing to the log; the status may show an older check until the next run (every $IntervalMinutes minutes)." }
+    }
+    Write-Host $noLog
+}
 Write-Host "Log: $LogPath"
 Write-Host "Check health any time: powershell -NoProfile -ExecutionPolicy Bypass -File `"$BinDir\status.ps1`""
