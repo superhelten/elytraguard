@@ -264,11 +264,12 @@ The `result` field of each log line is one of:
 
 A `stopped` or `would_stop` line after a match also has `after_game_s`: how
 many seconds after the game closed Elytra was stopped (or would have been). It
-is usually about 46, the 45 seconds of waiting plus the stop itself.
+is usually about 46 for `stopped`, the 45 seconds of waiting plus the stop
+itself, and about 45 for `would_stop`.
 
 The `footprint` field is `recorded`, `same`, `updated`, `changed`,
 `unverified`, `accepted` or `error`. A `no_service` line has no `footprint`
-when there is no record of Elytra's setup to check against. A line with
+when there is neither a record of Elytra's setup nor a seal to check against. A line with
 `"level": "warn"` has a `message` saying why: a change to Elytra; a record of
 Elytra's setup that is missing, edited or unsealed (`unverified`); a check of
 Elytra that failed ("Checking Elytra for changes failed", `error`); or a
@@ -307,9 +308,10 @@ never fire.
 The tests run under Windows PowerShell 5.1 and PowerShell 7. Most need no
 admin rights, but the install and uninstall checks do (in `guard.tests.ps1`
 and `footprint.tests.ps1`), as does registering the scheduled task in
-`status.tests.ps1`. Without admin rights those cases are skipped with a note;
-in CI, where the runner is admin, a missing right is a failure. The tests run
-only on Windows.
+`status.tests.ps1`. Without admin rights those cases are skipped with a note.
+In `footprint.tests.ps1` and `status.tests.ps1` a missing right is a failure
+when `CI` is set; the uninstall cases in `guard.tests.ps1` are only skipped.
+The tests run only on Windows.
 
 - `tests\status.tests.ps1` checks the status output against sample logs. A few
   cases register a short-lived scheduled task of their own, which needs admin
