@@ -139,6 +139,26 @@ foreach ($case in $cases) {
     else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
 }
 
+# A folder with [ ] in its path (D:\Games [SSD]\Elytra) must be inventoried
+# too: wildcard matching would otherwise give an empty list and no error.
+$work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-tests-$PID"
+$dir = Join-Path $work 'Elytra [x]'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Set-Content -LiteralPath (Join-Path $dir 'svc.exe') 'not really a program'
+Set-Content -LiteralPath (Join-Path $dir 'lib.dll') 'not really a library'
+$fp = Get-ElytraFootprint ([pscustomobject]@{
+        Name = 'ElytraGuardTestNoSuchService'; PathName = "`"$(Join-Path $dir 'svc.exe')`""
+        StartMode = 'Manual'; StartName = 'LocalSystem'; ServiceType = 'Own Process'
+    }) $null
+$paths = (@($fp.files | ForEach-Object { $_.path }) -join ',')
+Remove-Item $work -Recurse -Force
+if ($paths -ne 'lib.dll,svc.exe') {
+    $failed++
+    Write-Host "FAIL [$exe] inventory of a folder with brackets in its path" -ForegroundColor Red
+    Write-Host "     files '$paths'"
+}
+else { Write-Host "pass [$exe] inventory of a folder with brackets in its path" -ForegroundColor Green }
+
 # Inventory of a real folder: program files only, Content\ left out, an
 # unsigned file recorded without a signer, and a known hash not re-checked.
 $work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-tests-$PID"
