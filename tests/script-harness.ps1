@@ -39,8 +39,8 @@ function Start-Sleep {
     $global:now = $global:now.AddMilliseconds($ms)
 }
 
-# The task: absent, ready, running until stopped, or running whatever happens
-# ('stuck'; with stopError the stop fails).
+# The task: absent, ready, disabled, running until stopped, or running whatever
+# happens ('stuck'; with stopError the stop fails).
 function Get-ScheduledTask {
     # Advanced, so -ErrorAction acts as on the real cmdlet. taskError (optional):
     # the lookup itself fails. 'notfound' is the real "no such task" error (its
@@ -61,6 +61,7 @@ function Get-ScheduledTask {
     $state = switch ($global:EGT.task) {
         'absent' { return $null }
         'stuck' { 'Running' }
+        'disabled' { 'Disabled' }
         'running' { if ($global:stopped -and ++$global:polls -gt 2) { 'Ready' } else { 'Running' } }
         default { 'Ready' }
     }

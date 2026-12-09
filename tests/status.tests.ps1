@@ -478,8 +478,18 @@ $cases = @(
         log  = { 1..3 | ForEach-Object { "not json, line $_" } }
         log1 = { 1..250 | ForEach-Object { "not json, old line $_" } }
         exit = 1
-        want = @('ElytraGuard: NOT OK', 'None of the last 203 lines of the log at', 'readable as guard entries')
-        not  = @('has 203 lines', 'has 3 lines', '253 lines', 'is empty', 'Exception')
+        # Each file is named with its own count: 200 of the 203 lines are in the rotated log, not in this one.
+        want = @('ElytraGuard: NOT OK', 'has 3 lines and none of the last 200 lines of', 'elytraguard.log.1 are readable as guard entries')
+        not  = @('has 203 lines', '203 lines', '253 lines', 'None of the last 203', 'is empty', 'Exception')
+    }
+    @{
+        # The lines of the rotated log are not the log's: 3 here and 5 there, not 8 in one file.
+        name = 'a short log and a short rotated log with no line that parses are counted per file'
+        log  = { 1..3 | ForEach-Object { "not json, line $_" } }
+        log1 = { 1..5 | ForEach-Object { "not json, old line $_" } }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'has 3 lines and', 'elytraguard.log.1 has 5 lines, none readable as guard entries')
+        not  = @('has 8 lines', '8 lines', 'is empty', 'Exception')
     }
     @{
         # 250 lines here, none parsed: the cap was hit and the start of the log was never read.
@@ -728,6 +738,13 @@ $taskCases = @(
         not  = @('disabled or missing', 'Event Viewer')
     }
     @{
+        # The run logged after it started (40 min ago, the run began 100 min ago) and then went quiet.
+        name = 'a task running for long that logged since it started says when it last logged'
+        result = 267009; lastRunAgo = 100; logAge = 40
+        want = { param($t) @('ElytraGuard: NOT OK', 'The guard has not logged for 40 minutes', "The task has been running since $(When $t), last logged ", ', and may be hung.') }
+        not  = @('without logging', 'disabled or missing', 'Event Viewer')
+    }
+    @{
         # A run that failed before it wrote a line (a log that cannot be written exits 1).
         name = 'a task that ran after the last log line but wrote none points to the event log'
         result = 1; lastRunAgo = 10; logAge = 40
@@ -735,11 +752,19 @@ $taskCases = @(
         not  = @('disabled or missing', 'may be hung')
     }
     @{
-        # The log is newer than the last run: the task has not run since, so it may be disabled.
-        name = 'a task whose last run is older than the last log line is still disabled or missing'
+        # The log is newer than the last run: the task has not run since. The task line says
+        # Ready, so "disabled or missing" would contradict it.
+        name = 'a Ready task whose last run is older than the last log line has not started since then'
         result = 0; lastRunAgo = 60; logAge = 40
-        want = @('ElytraGuard: NOT OK', 'The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
-        not  = @('Event Viewer', 'may be hung')
+        want = { param($t) @('ElytraGuard: NOT OK', "The guard has not run for 40 minutes. The task is Ready but has not started since $(When $t).", 'Scheduled task: Ready') }
+        not  = @('disabled or missing', 'Event Viewer', 'may be hung')
+    }
+    @{
+        # A disabled task keeps asking: it is one of the reasons the guard is silent.
+        name = 'a disabled task whose last run is older than the last log line is still disabled or missing'
+        result = 0; lastRunAgo = 60; logAge = 40; taskState = 'disabled'
+        want = @('ElytraGuard: NOT OK', 'The ElytraGuard task is disabled.', 'The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
+        not  = @('has not started since', 'Event Viewer', 'may be hung')
     }
     @{
         # Started a moment ago: it is running, so it is not disabled or missing. The log
@@ -772,7 +797,7 @@ foreach ($exe in $hosts) {
         if ($want -is [scriptblock]) { $want = @(& $want $runAt) }
         $scenario = @{
             script = $status; params = @{ LogPath = $log; ServiceName = $noService }; programFiles = "$dir\pf"; programData = "$dir\pd"
-            task = 'ready'; taskResult = $case.result; lastRun = $lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
+            task = $(if ($case.taskState) { $case.taskState } else { 'ready' }); taskResult = $case.result; lastRun = $lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
             result = "$dir\result.json"; owner = 'S-1-5-32-544'; logLine = ''
         }
         if ($case.taskError) { $scenario.taskError = $case.taskError }
