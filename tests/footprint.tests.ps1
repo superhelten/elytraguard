@@ -734,6 +734,7 @@ else {
 # that run it are skipped, with a note, when the tests run without them.
 $igAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $igKey = "HKCU:\Software\ElytraGuardTests\install-$PID"
+$igMe = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value  # the SID the child process runs as
 
 function Invoke-Harness([string]$dir, [string]$target, [hashtable]$params = @{}, [hashtable]$scenario = @{}) {
     $s = @{
@@ -827,6 +828,10 @@ foreach ($c in @(
 foreach ($c in @(
         @{ owner = 'S-1-5-32-544'; ok = $true }, @{ owner = 'S-1-5-18'; ok = $true }
         @{ owner = 'S-1-5-21-1-2-3-1001'; ok = $false }, @{ owner = 'S-1-1-0'; ok = $false }
+        # The installing user's own SID: a folder that a non-elevated process of the
+        # same user made before the install is refused (see the next case for one
+        # made by the install itself).
+        @{ owner = $igMe; ok = $false }
     )) {
     Test-InstallCase "install: an existing log folder owned by $($c['owner']) is $(if ($c['ok']) { 'used' } else { 'refused' })" $true {
         param($dir, $why)
@@ -841,6 +846,16 @@ foreach ($c in @(
         if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
         if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
     }
+}
+# A folder made by this run (not there at the first check) may be owned by the
+# installing user: Windows can make the creator the default owner. The harness's
+# Get-Acl names that owner whether or not the folder existed.
+Test-InstallCase 'install: a log folder made by the install itself may be owned by the installing user' $true {
+    param($dir, $why)
+    $r = Invoke-Harness $dir 'install.ps1' @{} @{ owner = $igMe }
+    if ($r.error) { $why.Add("error: $($r.error)") }
+    if (-not (Test-AnyContains (Get-Call $r 'Set-Acl') 'owner=S-1-5-32-544')) { $why.Add('log folder ACL owner is not Administrators') }
+    if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
 }
 # A folder that is not there at the first check, but made by a normal user
 # before New-Item runs (while the task stops and the files are copied), is
@@ -863,6 +878,22 @@ Test-InstallCase 'install: a log folder that is a link is refused' $true {
     if (-not $r.error.Contains('reparse point')) { $why.Add("the error does not say it is a link, it says '$($r.error)'") }
     if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
     if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
+}
+# A link that appears only after the first check (during the copy) is found by
+# the second check, when the old task has been stopped and the new files are
+# already in place. The message must say so, not "Refusing to install".
+Test-InstallCase 'install: a log folder that becomes a link after the copy says the install stopped halfway' $true {
+    param($dir, $why)
+    New-Item -ItemType Directory "$dir\elsewhere" | Out-Null
+    try { $r = Invoke-Harness $dir 'install.ps1' @{} @{ linkAfterCopy = "$dir\elsewhere" } }
+    finally { if (Test-Path "$dir\pd\ElytraGuard") { [IO.Directory]::Delete("$dir\pd\ElytraGuard") } }
+    if (-not $r.error.Contains('halfway')) { $why.Add("the error does not say the install stopped halfway, it says '$($r.error)'") }
+    if ($r.error.StartsWith('Refusing to install')) { $why.Add("the error claims nothing was changed: '$($r.error)'") }
+    if (-not $r.error.Contains("$dir\pf\ElytraGuard")) { $why.Add("the error does not name where the new files are: '$($r.error)'") }
+    if (-not $r.error.Contains('reparse point')) { $why.Add("the error does not say it is a link, it says '$($r.error)'") }
+    if (-not (Test-Path "$dir\pf\ElytraGuard\elytraguard.ps1")) { $why.Add('the files were not copied, so the test did not reach the second check') }
+    if (Test-AnyContains $r.calls 'Set-Acl') { $why.Add('Set-Acl was called') }
+    if (Test-AnyContains $r.calls 'Register-ScheduledTask') { $why.Add('the task was registered') }
 }
 
 # The limits of -IntervalMinutes (1 to 60) and -GraceMinutes (1 to 120).
