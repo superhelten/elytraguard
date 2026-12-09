@@ -615,6 +615,14 @@ $mainCases = @(
         out = @{ service = 'Elytra.Test'; service_state = 'StopPending' }
     }
     @{
+        # An earlier warning must survive the error: both are in the one message.
+        name = 'error: a stop that fails keeps the earlier warning in the message'
+        fail = 'nodir,stop'; exit = 1; result = 'error'; level = 'error'
+        message = 'WARDOGS install folder not found; using known process names only; Access is denied'
+        calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test'
+        out = @{ service = 'Elytra.Test'; service_state = 'Running' }
+    }
+    @{
         name = 'error: before a service is found the configured name is used'
         fail = 'lookup'; exit = 1; result = 'error'; level = 'error'; message = 'service lookup failed'
         calls = 'get Elytra.Service'

@@ -546,7 +546,8 @@ function Invoke-GuardMain {
     catch {
         $entry.level = 'error'
         $entry.result = 'error'
-        $entry.message = $_.Exception.Message
+        # Keep what the run noted before it failed (the missing game folder, say).
+        Add-Message $entry $_.Exception.Message
         $name = if ($entry.ContainsKey('service')) { $entry.service } else { $ServiceName }
         try { $entry.service_state = [string](Get-Service -Name $name -ErrorAction Stop).Status } catch { }
         try { Write-GuardLog $entry } catch { }
