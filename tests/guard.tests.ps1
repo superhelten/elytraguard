@@ -277,8 +277,8 @@ function Get-ScheduledTask { param($TaskName, $ErrorAction) if (-not $NoTask) { 
 function Stop-ScheduledTask { param($TaskName, $ErrorAction) $state.stopped = $true; Add-Content $Calls 'stop' }
 function Unregister-ScheduledTask { param($TaskName, $Confirm, $ErrorAction) Add-Content $Calls 'unregister' }
 # The registry key is never touched: HKLM paths are only noted, the rest is real.
-function Test-Path { [CmdletBinding()] param($Path) if ($Path -like 'HKLM:*') { return $true }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
-function Remove-Item { [CmdletBinding()] param($Path, [switch]$Recurse, [switch]$Force) if ($Path -like 'HKLM:*') { Add-Content $Calls 'key'; return }; Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters }
+function Test-Path { [CmdletBinding()] param($Path, $LiteralPath) $p = if ($LiteralPath) { $LiteralPath } else { $Path }; if ($p -like 'HKLM:*') { return $true }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
+function Remove-Item { [CmdletBinding()] param($Path, $LiteralPath, [switch]$Recurse, [switch]$Force) $p = if ($LiteralPath) { $LiteralPath } else { $Path }; if ($p -like 'HKLM:*') { Add-Content $Calls 'key'; return }; Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters }
 foreach ($n in 'Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'Test-Path', 'Remove-Item') {
     if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
 }
