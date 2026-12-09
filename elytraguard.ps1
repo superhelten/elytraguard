@@ -211,8 +211,10 @@ function Write-GuardLogFile {
         return "log not written: $(Split-Path $LogPath) is a link"
     }
     if ((Test-Path -LiteralPath $LogPath) -and (Get-Item -LiteralPath $LogPath).Length -gt 1MB) {
-        # A log shipper may hold the file open; rotate next time instead.
-        try { Move-Item -LiteralPath $LogPath -Destination "$LogPath.1" -Force } catch { }
+        # A log shipper may hold the file open; rotate next time instead. The line
+        # says so, or a log that is held for good grows unseen.
+        try { Move-Item -LiteralPath $LogPath -Destination "$LogPath.1" -Force }
+        catch { $Entry['log_rotate'] = "failed: $($_.Exception.Message)" }
     }
     $Entry['time'] = (Get-Date).ToUniversalTime().ToString('o')
     $Entry['version'] = '1.2.7'

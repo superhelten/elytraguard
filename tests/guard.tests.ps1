@@ -86,7 +86,8 @@ $cases = @(
         # would let the Move through.
         name = 'a log held open is not rotated, and the guard goes on'
         args = @('-ServiceName', $stopped); prefill = 1MB + 1; hold = $true
-        want = 'idle'; rotated = $false
+        # The log line says so (log_rotate), or a log that is held for good grows unseen.
+        want = 'idle'; rotated = $false; rotateField = 'failed: '
     }
     @{
         # A baseline that can't be saved (here: a folder in its place, as
@@ -206,6 +207,11 @@ foreach ($exe in $hosts) {
             # A manual accept run (also a failing one) must not log the task's interval.
             if (@($case.args) -contains '-AcceptElytraChanges' -and $last.PSObject.Properties['interval_min']) { $why += 'a manual accept run logged interval_min' }
             if (@($case.args) -notcontains '-AcceptElytraChanges' -and -not $last.PSObject.Properties['interval_min']) { $why += 'no interval_min' }
+            # A rotation that failed is noted in the line (level unchanged); any other line has no such field.
+            $rotate = if ($last.PSObject.Properties['log_rotate']) { "$($last.log_rotate)" } else { $null }
+            if ($case.rotateField -and -not ($rotate -and $rotate.StartsWith($case.rotateField))) { $why += "log_rotate '$rotate', expected it to start '$($case.rotateField)'" }
+            if (-not $case.rotateField -and $null -ne $rotate) { $why += "unexpected log_rotate '$rotate'" }
+            if ($case.rotateField -and $last.level -ne 'info') { $why += "level '$($last.level)', a failed rotation must not change it" }
             if ($case.first -and $lines[0].result -ne $case.first) { $why += "first result '$($lines[0].result)', expected '$($case.first)'" }
             if ($case.first -and $last.game_running -ne $false) { $why += 'last line does not say the game is closed' }
             foreach ($field in 'footprint', 'level') {
