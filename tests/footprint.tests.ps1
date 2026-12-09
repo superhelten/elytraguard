@@ -636,6 +636,8 @@ $sealRun = {
     if ($hadOld) { Save-Baseline ([pscustomobject]@{ files = @('old') }) }
     $oldBytes = if ($hadOld) { [IO.File]::ReadAllText($BaselinePath) } else { $null }
     $oldSeal = $seal.value
+    # The set-up save above went through Move-Item (no baseline yet): not counted.
+    $seal.moves = 0
     $seal.fail = $failSeal
     $seal.failMove = $failMove
     $seal.mode = $mode
