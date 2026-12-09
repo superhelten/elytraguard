@@ -109,6 +109,12 @@ $cases = @(
         want = 'would_stop'; footprint = 'unverified'; level = 'warn'; message = 'has been deleted'; noBaselineAfter = $true
     }
     @{
+        # A baseline file with no seal at all (the seal was removed, or the file was put there).
+        name = 'a baseline without a seal is a warning'
+        args = $closed; seed = @{}; unseal = $true
+        want = 'would_stop'; footprint = 'unverified'; level = 'warn'; message = 'has no seal from ElytraGuard'
+    }
+    @{
         name = 'a baseline edited outside the guard is a warning'
         args = $closed; seed = @{ start_mode = 'Disabled' }; reseal = $false
         want = 'would_stop'; footprint = 'unverified'; level = 'warn'; message = 'was changed outside ElytraGuard'
@@ -142,6 +148,7 @@ foreach ($exe in $hosts) {
             # As if the guard had saved it, unless the case is about an outside edit.
             if ($case.reseal -ne $false) { Set-TestSeal }
             if ($case.delete) { Remove-Item $baseline }
+            if ($case.unseal) { Remove-ItemProperty $stateKey -Name BaselineSha256 -ErrorAction Stop }
             Remove-Item $log
         }
         if ($case.baselineIsDir) { New-Item -ItemType Directory $baseline | Out-Null }
