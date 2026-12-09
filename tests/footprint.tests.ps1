@@ -615,43 +615,74 @@ else { Write-Host "pass [$exe] a folder that cannot be locked down does not stop
 # and blame someone else. So the seal goes first; if it fails, the old baseline
 # and old seal stay (no .tmp left) and the error says the seal was the problem.
 # If the move then fails, the old seal is put back. The seal is held in memory.
+# The real Move-Item -Force over an existing file deletes it first and then
+# moves, so a locked .tmp would leave no baseline: with a baseline in place the
+# guard uses File.Replace, which fails without touching it. The cases for that:
+# 'lock' holds the .tmp open (from inside the seal stand-in, once the .tmp is
+# written) so Replace fails like a scanner's lock; 'movedeletes' is a Move-Item
+# that deletes the target and then throws, which must never be reached with a
+# baseline in place; 'gone' removes the baseline during the seal write.
 $sealWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-sealfail-$PID"
 [void][IO.Directory]::CreateDirectory($sealWork)
-$seal = @{ value = ''; fail = $false; failMove = $false }
+$seal = @{ value = ''; fail = $false; failMove = $false; mode = ''; held = $null; moves = 0 }
 $sealRun = {
-    param($name, [bool]$hadOld, [bool]$failSeal, [bool]$failMove)
+    param($name, [bool]$hadOld, [bool]$failSeal, [bool]$failMove, [string]$mode = '')
     $BaselinePath = Join-Path $sealWork "$name.json"
     $seal.value = ''
     $seal.fail = $false
     $seal.failMove = $false
+    $seal.mode = ''
+    $seal.moves = 0
     if ($hadOld) { Save-Baseline ([pscustomobject]@{ files = @('old') }) }
     $oldBytes = if ($hadOld) { [IO.File]::ReadAllText($BaselinePath) } else { $null }
     $oldSeal = $seal.value
     $seal.fail = $failSeal
     $seal.failMove = $failMove
+    $seal.mode = $mode
     $threw = ''
     try { Save-Baseline ([pscustomobject]@{ files = @('new') }) } catch { $threw = $_.Exception.Message }
-    @{
+    $res = @{
         threw = $threw; problem = (Test-Baseline); tmpLeft = (Test-Path -LiteralPath "$BaselinePath.tmp")
         exists = (Test-Path -LiteralPath $BaselinePath); sealSame = ($seal.value -eq $oldSeal)
-        bytesSame = ($hadOld -and ([IO.File]::ReadAllText($BaselinePath) -eq $oldBytes))
+        bytesSame = ($hadOld -and (Test-Path -LiteralPath $BaselinePath) -and ([IO.File]::ReadAllText($BaselinePath) -eq $oldBytes))
+        moves = $seal.moves
     }
+    if ($seal.held) { $seal.held.Dispose(); $seal.held = $null }
+    $res
 }
 $sealRes = @{}
 & {
     function New-GuardFolderAcl { 'THE-ACL' }
     function Set-Acl { param($LiteralPath, $AclObject) }
-    function Set-Seal { param($Hash) if ($seal.fail) { throw 'Requested registry access is not allowed.' }; $seal.value = $Hash }
+    function Set-Seal {
+        param($Hash)
+        if ($seal.fail) { throw 'Requested registry access is not allowed.' }
+        $seal.value = $Hash
+        # Only the first write of a run (the new seal) touches the files; the
+        # one that puts the old seal back must find them as the move left them.
+        if ($seal.mode -eq 'lock' -and -not $seal.held) {
+            $seal.held = New-Object IO.FileStream("$BaselinePath.tmp", [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        }
+        if ($seal.mode -eq 'gone' -and (Test-Path -LiteralPath $BaselinePath)) { [IO.File]::Delete($BaselinePath) }
+    }
     function Get-Seal { $seal.value }
     function Remove-ItemProperty { [CmdletBinding()] param($Path, $Name) $seal.value = '' }
     function Move-Item {
         [CmdletBinding()] param($LiteralPath, $Destination, [switch]$Force)
+        $seal.moves++
+        if ($seal.mode -eq 'movedeletes') {
+            # What the real cmdlet does with -Force over an existing target.
+            if (Test-Path -LiteralPath $Destination) { [IO.File]::Delete($Destination) }
+            throw 'The process cannot access the file because it is being used by another process.'
+        }
         if ($seal.failMove) { throw 'The process cannot access the file.' }
         Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
     }
     $sealRes.update = & $sealRun 'update' $true $true $false
     $sealRes.first = & $sealRun 'first' $false $true $false
-    $sealRes.move = & $sealRun 'move' $true $false $true
+    $sealRes.move = & $sealRun 'move' $true $false $false 'lock'
+    $sealRes.moveDeletes = & $sealRun 'movedeletes' $true $false $false 'movedeletes'
+    $sealRes.gone = & $sealRun 'gone' $true $false $true 'gone'
     $sealRes.moveFirst = & $sealRun 'movefirst' $false $false $true
     $sealRes.ok = & $sealRun 'ok' $true $false $false
 }
@@ -671,6 +702,18 @@ foreach ($k in 'move', 'moveFirst') {
     if (-not $r.sealSame) { $why += "${k}: the seal was changed although the baseline was not moved" }
     if ($r.problem) { $why += "${k}: the next run would say the baseline $($r.problem)" }
 }
+# A locked .tmp over an existing baseline: the old baseline stays, with its content and seal.
+$r = $sealRes.move
+if (-not $r.exists) { $why += 'move: the old baseline is gone after a locked .tmp' }
+if (-not $r.bytesSame) { $why += 'move: the old baseline was changed or removed by a move that failed' }
+# A Move-Item that deletes the target before it fails is never reached with a baseline in place.
+$r = $sealRes.moveDeletes
+if ($r.moves) { $why += 'movedeletes: Move-Item was used over an existing baseline (it deletes the target first)' }
+if ($r.threw -or $r.problem -or $r.sealSame -or -not $r.exists) { $why += "movedeletes: error '$($r.threw)', baseline $($r.problem), exists $($r.exists), seal unchanged $($r.sealSame)" }
+# A baseline that vanished while the seal was written: the failure says so, and the next run says deleted.
+$r = $sealRes.gone
+if ($r.threw -notlike '*is gone*') { $why += "gone: the error is '$($r.threw)', expected it to say the old baseline is gone" }
+if ($r.problem -ne 'has been deleted') { $why += "gone: the next run says '$($r.problem)', expected 'has been deleted'" }
 $ok = $sealRes.ok
 if ($ok.threw -or $ok.problem -or $ok.sealSame) { $why += "a normal save: error '$($ok.threw)', baseline $($ok.problem), seal unchanged $($ok.sealSame)" }
 if ($why) {

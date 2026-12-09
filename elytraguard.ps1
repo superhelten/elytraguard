@@ -503,17 +503,37 @@ function Save-Baseline {
     # which every later run would blame on someone outside. A failed write
     # changes nothing, so the old baseline and its seal stay as they were.
     $oldSeal = Get-Seal
+    $hadBaseline = Test-Path -LiteralPath $BaselinePath
     try { Set-Seal (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash }
     catch {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
         throw "could not write the seal to $StateKey (the old record was kept): $($_.Exception.Message)"
     }
-    try { Move-Item -LiteralPath $tmp -Destination $BaselinePath -Force }
+    try {
+        # Over an existing baseline Move-Item -Force deletes the target first
+        # and then moves: a locked .tmp (a scanner) would leave no baseline at
+        # all. File.Replace swaps the two in one step and leaves the old
+        # baseline alone when it fails. [NullString] because PowerShell turns
+        # a plain $null into '' for a string argument, and '' is no backup path.
+        if (Test-Path -LiteralPath $BaselinePath) { [IO.File]::Replace($tmp, $BaselinePath, [NullString]::Value) }
+        else { Move-Item -LiteralPath $tmp -Destination $BaselinePath -Force }
+    }
     catch {
-        # The old baseline is still in place, so its seal goes back with it.
-        $moveError = $_.Exception.Message
-        try { if ($oldSeal) { Set-Seal $oldSeal } else { Remove-ItemProperty $StateKey -Name BaselineSha256 -ErrorAction Stop } }
-        catch { $moveError += "; its old seal could not be put back either: $($_.Exception.Message)" }
+        $e = $_.Exception
+        if ($e.InnerException) { $e = $e.InnerException }
+        $moveError = $e.Message
+        if ((Test-Path -LiteralPath $BaselinePath) -or -not $hadBaseline) {
+            # The old baseline is still in place (or there never was one): its
+            # seal goes back with it.
+            try { if ($oldSeal) { Set-Seal $oldSeal } else { Remove-ItemProperty $StateKey -Name BaselineSha256 -ErrorAction Stop } }
+            catch { $moveError += "; its old seal could not be put back either: $($_.Exception.Message)" }
+        }
+        else {
+            # The baseline was there and is gone. No seal is put back: the
+            # next run says it was deleted, which is what happened, and the
+            # error says so too.
+            $moveError += "; the old baseline at $BaselinePath is gone"
+        }
         throw $moveError
     }
 }
