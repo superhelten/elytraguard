@@ -161,37 +161,46 @@ function Write-GuardEventEntry {
     [Diagnostics.EventLog]::WriteEntry($GuardEventSource, $Message, [Diagnostics.EventLogEntryType]$Type, $Id)
 }
 function Write-GuardEvent {
-    param([hashtable]$Entry)
+    param([hashtable]$Entry, [string]$Skipped)
     try {
         if ($DryRun -or $null -eq $Entry -or -not $Entry.ContainsKey('level')) { return }
-        # One fixed id per level, so an alert can match on it.
+        # One fixed id per level, so an alert can match on it. A skipped file log
+        # (Write-GuardLogFile says why) is at least a warning: it leaves no trace
+        # otherwise, and the console warning is never seen under SYSTEM.
         $level = "$($Entry['level'])"
+        if ($Skipped -and $level -ne 'error') { $level = 'warn' }
         if ($level -eq 'warn') { $type = 'Warning'; $id = 1001 }
         elseif ($level -eq 'error') { $type = 'Error'; $id = 1002 }
         else { return }
         if (-not (Test-GuardEventSource)) { return }
         $text = if ($Entry.ContainsKey('result')) { "$($Entry['result'])" } else { '' }
         if ($Entry.ContainsKey('message') -and $Entry['message']) { $text = "${text}: $($Entry['message'])" }
-        if ($text.Length -gt 2000) { $text = $text.Substring(0, 2000) }
+        # The reason is the point of the event, so it is the message that gets cut.
+        $tail = if ($Skipped) { "; $Skipped" } else { '' }
+        if ($text.Length + $tail.Length -gt 2000) { $text = $text.Substring(0, [math]::Max(0, 2000 - $tail.Length)) }
+        $text += $tail
         Write-GuardEventEntry $type $id $text
     }
     catch { }
 }
 
 # The event is tried whatever happens to the file log: a log folder that is a
-# link, or a write that fails, is when someone most needs to hear of it.
+# link, or a write that fails, is when someone most needs to hear of it. When
+# the file log is skipped, the event says so.
 function Write-GuardLog {
     param([hashtable]$Entry)
-    try { Write-GuardLogFile $Entry }
-    finally { Write-GuardEvent $Entry }
+    $skipped = $null
+    try { $skipped = Write-GuardLogFile $Entry }
+    finally { Write-GuardEvent $Entry $skipped }
 }
 
+# Returns why the log was skipped (a link), or nothing when it was written.
 function Write-GuardLogFile {
     param([hashtable]$Entry)
     # Skip, never throw: a throw here would change when the guard stops Elytra.
     if (Test-GuardLink (Split-Path $LogPath)) {
         Write-Warning "Log not written: $(Split-Path $LogPath) is a link (reparse point), not a plain folder."
-        return
+        return "log not written: $(Split-Path $LogPath) is a link"
     }
     # New-GuardFolder throws for a link made since the check above: skip then too.
     try { New-GuardFolder (Split-Path $LogPath) $Entry }
@@ -199,7 +208,7 @@ function Write-GuardLogFile {
         # Only the link case skips the log; any other failure throws as before.
         if ($_.Exception.Message -notlike '*is a link (reparse point)*') { throw }
         Write-Warning "Log not written: $($_.Exception.Message)"
-        return
+        return "log not written: $(Split-Path $LogPath) is a link"
     }
     if ((Test-Path -LiteralPath $LogPath) -and (Get-Item -LiteralPath $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.

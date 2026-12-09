@@ -398,7 +398,10 @@ $eventCases = @(
     @{ name = 'a dry run writes no event'; level = 'warn'; dry = $true; events = @(); logline = 1 }
     @{ name = 'an event that cannot be written does not stop Write-GuardLog or the file log'; level = 'error'; eventThrows = $true; events = @(); logline = 1 }
     @{ name = 'a long message is cut to 2000 characters'; level = 'warn'; long = $true; cut = 2000; events = @('Warning|1001|would_stop: '); logline = 1 }
-    @{ name = 'the event is also written when the log folder is a link, which skips the file log'; level = 'warn'; link = $true; events = @('Warning|1001|would_stop: start type changed'); logline = 0 }
+    # A skipped file log says so in the event, whatever the level: with the log folder a link, the console warning is never seen under SYSTEM.
+    @{ name = 'the event is also written when the log folder is a link, which skips the file log'; level = 'warn'; link = $true; events = @('Warning|1001|would_stop: start type changed'); has = 'log not written'; logline = 0 }
+    @{ name = 'an error stays an error when the log folder is a link'; level = 'error'; link = $true; events = @('Error|1002|would_stop: start type changed'); has = 'log not written'; logline = 0 }
+    @{ name = 'an info run is a warning event when the log folder is a link, which skips the file log'; level = 'info'; link = $true; events = @('Warning|1001|would_stop: start type changed'); has = 'log not written'; logline = 0 }
     @{ name = 'the event is also written when the file log fails, which still throws as before'; level = 'error'; logIsFolder = $true; throws = $true; events = @('Error|1002|would_stop: start type changed'); logline = 0 }
 )
 foreach ($exe in $hosts) {
@@ -442,6 +445,11 @@ foreach ($exe in $hosts) {
                 # The text after "Warning|1001|would_stop: " is cut so that the whole message is 2000 characters.
                 $text = $got[0].Substring($got[0].IndexOf('|', $got[0].IndexOf('|') + 1) + 1)
                 if (-not $got[0].StartsWith($case.events[0]) -or $text.Length -ne $case.cut) { $why += "event message is $($text.Length) characters, expected $($case.cut)" }
+            }
+            elseif ($case.has) {
+                # The event text starts as the case says, then names what was skipped.
+                if (-not $got[0].StartsWith($case.events[0])) { $why += "event '$($got[0])', expected it to start '$($case.events[0])'" }
+                if (-not $got[0].Contains($case.has)) { $why += "event '$($got[0])' lacks '$($case.has)'" }
             }
             elseif ($got[0] -ne $case.events[0]) { $why += "event '$($got[0])', expected '$($case.events[0])'" }
         }
