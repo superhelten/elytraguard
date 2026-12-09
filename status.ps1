@@ -23,7 +23,12 @@ function Get-Description($entry) {
             $text
         }
         'idle'         { 'Nothing to do, Elytra already stopped' }
-        'grace'        { 'Elytra started recently, waiting' }
+        'grace'        {
+            # No uptime_min: the guard could not read when the service started, and
+            # it then stays in grace on every run (it never stops Elytra).
+            if ($entry.PSObject.Properties['uptime_min']) { 'Elytra started recently, waiting' }
+            else { 'Elytra is running, the guard could not read when it started; left alone' }
+        }
         'would_stop'   { 'Dry run: would have stopped Elytra' }
         'no_service'   { 'Elytra is not installed' }
         'accepted'     { "An admin accepted Elytra's current setup" }
@@ -156,7 +161,8 @@ switch ($state) {
     'Running' {
         Write-Host '  Elytra anti-cheat is running right now.'
         if ($last.result -eq 'game_running') { Write-Host '  WARDOGS was open at the last check, so it is left alone.' }
-        elseif ($last.result -eq 'grace') { Write-Host '  It started recently; the guard stops it if WARDOGS stays closed.' }
+        elseif ($last.result -eq 'grace' -and $last.PSObject.Properties['uptime_min']) { Write-Host '  It started recently; the guard stops it if WARDOGS stays closed.' }
+        elseif ($last.result -eq 'grace') { Write-Host '  The guard could not read when it started, so it leaves it alone.' }
         break
     }
     'Stopped' { Write-Host '  Elytra anti-cheat is stopped right now.'; break }
@@ -175,7 +181,7 @@ if ($last) {
     foreach ($l in $lines) {
         # A routine "same" check counts as nothing new; recording or updating the baseline does.
         $fp = if ($l.footprint -ne 'same') { $l.footprint }
-        $key = "$($l.result)|$($l.level)|$($l.message)|$fp"
+        $key = "$($l.result)|$($l.level)|$($l.message)|$fp|$([bool]$l.PSObject.Properties['uptime_min'])"
         if ($groups -and $groups[-1].key -eq $key) {
             $groups[-1].end = $l.when
             $groups[-1].count++
