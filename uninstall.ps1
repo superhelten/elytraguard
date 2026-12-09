@@ -75,7 +75,10 @@ if ($task) {
             Write-Warning 'The ElytraGuard task did not stop within 30 seconds; removing it anyway.'
         }
     }
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    # A task that stays is a problem like any other: reported at the end, after the
+    # files and the rest have been tried.
+    try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+    catch { $problems.Add("Could not remove the ElytraGuard task ($($_.Exception.Message.Trim())).") }
 }
 
 # Every path is tried, whatever happened to the others, and the failures are

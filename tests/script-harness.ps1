@@ -75,7 +75,12 @@ function Stop-ScheduledTask {
     if ($global:EGT.PSObject.Properties['stopError']) { Write-Error $global:EGT.stopError; return }
     $global:stopped = $true
 }
-function Unregister-ScheduledTask { Add-Call 'Unregister-ScheduledTask' $args }
+function Unregister-ScheduledTask {
+    Add-Call 'Unregister-ScheduledTask' $args
+    # unregisterError (optional): the scenario's text for an unregister that fails
+    # (an error the script's $ErrorActionPreference = 'Stop' makes terminating).
+    if ($global:EGT.PSObject.Properties['unregisterError']) { Write-Error $global:EGT.unregisterError; return }
+}
 function New-ScheduledTaskAction { Add-Call 'New-ScheduledTaskAction' $args; 'ACTION' }
 function New-ScheduledTaskTrigger { Add-Call 'New-ScheduledTaskTrigger' $args; 'TRIGGER' }
 function New-ScheduledTaskSettingsSet { Add-Call 'New-ScheduledTaskSettingsSet' $args; 'SETTINGS' }

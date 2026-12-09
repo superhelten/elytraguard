@@ -1047,6 +1047,23 @@ foreach ($c in $unCases) {
     }
 }
 
+# An unregister that fails is a problem reported at the end, not the end of the
+# script: the Program Files folder, the event log source and (with -RemoveLogs)
+# the logs and the seal are still removed.
+Test-InstallCase 'uninstall: a task that cannot be unregistered is reported, the rest is still removed' $true {
+    param($dir, $why)
+    New-InstalledFiles $dir
+    $r = Invoke-Harness $dir 'uninstall.ps1' @{ RemoveLogs = $true } @{ task = 'ready'; unregisterError = 'access denied'; eventSource = 'present' }
+    if (($r.calls | ForEach-Object { $_.Split(' ')[0] }) -join ',' -ne 'Unregister-ScheduledTask') { $why.Add("calls '$($r.calls -join ' ; ')'") }
+    if (-not $r.error.Contains('Could not remove the ElytraGuard task (access denied).')) { $why.Add("the error does not name the failure: '$($r.error)'") }
+    if (-not $r.error.EndsWith('ElytraGuard was not fully removed.')) { $why.Add("error '$($r.error)'") }
+    if ($r.lines -contains 'ElytraGuard removed.') { $why.Add('said removed') }
+    if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('the program folder is still there') }
+    if (Test-Path "$dir\pd\ElytraGuard") { $why.Add('the log folder is still there') }
+    if (Test-Path $igKey) { $why.Add('the seal is still there') }
+    if (-not (Test-AnyContains $r.events 'Remove-EventLog')) { $why.Add('the event log source was not removed') }
+}
+
 # A task lookup that fails for another reason than "no such task" (the Task
 # Scheduler service is down, access is denied, the cmdlet is missing) says
 # nothing about whether the task is there: the script must not report "removed"
