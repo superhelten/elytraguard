@@ -98,9 +98,13 @@ $age = if ($last) { ((Get-Date) - $last.when).TotalMinutes } else { $null }
 # How often the task starts the guard, as the guard logged it. Lines from
 # older guards lack the field (StrictMode throws on a missing property), and a
 # value that isn't a positive number is ignored: both fall back to 5.
+# A manual -AcceptElytraChanges run logs its own default (5), not the task's
+# interval, so it is read from the last line that is not an 'accepted' one.
+# (The age above still comes from the very last line.)
 $interval = 5
-if ($last) {
-    $field = $last.PSObject.Properties['interval_min']
+$source = @($lines | Where-Object { $_.result -ne 'accepted' })[-1]
+if ($source) {
+    $field = $source.PSObject.Properties['interval_min']
     $n = 0.0
     if ($field -and [double]::TryParse("$($field.Value)", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and $n -ge 1 -and $n -le 60) {
         $interval = [math]::Round($n)
