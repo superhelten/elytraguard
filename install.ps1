@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Installs ElytraGuard: copies the guard to Program Files and registers a
-    SYSTEM scheduled task that runs it at startup and every 5 minutes.
+    SYSTEM scheduled task that runs it at startup and every 5 minutes by default (-IntervalMinutes
+    changes it).
 
 .PARAMETER IntervalMinutes
     How often the guard runs.
