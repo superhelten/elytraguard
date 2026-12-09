@@ -488,21 +488,33 @@ foreach ($exe in $hosts) {
 # call, as the real one is a method.
 # fail: what throws, as a comma list: stop (Stop-Service), wait (WaitForStatus
 # times out), lookup (Get-ElytraService), get (Get-Service, which the catch
-# uses to read the state). calls: the notes, in order. out: log fields that
+# uses to read the state); also what is missing: nodate (the service's
+# CreationDate is empty), noproc (its process is not listed), nodir (no
+# -GameDir and no WARDOGS folder found). calls: the notes, in order. out: log fields that
 # must match. absent: a log field that must not exist.
 $mainWrapper = Join-Path $work 'main-wrapper.ps1'
 Set-Content $mainWrapper @'
 param($Guard, $Log, $Base, $Key, $Dir, $Calls, $Fail, [switch]$Accept)
 $ErrorActionPreference = 'Stop'
 $more = @{}
-if ($Accept) { $more.AcceptElytraChanges = $true }
-. $Guard -LogPath $Log -BaselinePath $Base -StateKey $Key -GameDir $Dir @more
 $failing = @($Fail -split ',')
+if ($Accept) { $more.AcceptElytraChanges = $true }
+# nodir: no -GameDir, so the guard asks Get-WardogsDir, which finds nothing.
+if ($failing -notcontains 'nodir') { $more.GameDir = $Dir }
+. $Guard -LogPath $Log -BaselinePath $Base -StateKey $Key @more
 $service = [pscustomobject]@{ Name = 'Elytra.Test'; State = 'Running'; ProcessId = 4242 }
 function Get-ElytraService { if ($failing -contains 'lookup') { throw 'service lookup failed' }; $service }
 # The footprint check has its own tests; here it must not read the machine.
 function Update-Footprint { param($Entry, $Svc) }
-function Get-CimInstance { param($ClassName) [pscustomobject]@{ ProcessId = 4242; Name = 'svchost.exe'; ExecutablePath = $null; CreationDate = (Get-Date).AddMinutes(-30) } }
+# nodate: the start time cannot be read. noproc: the service's process is not listed.
+function Get-CimInstance {
+    param($ClassName)
+    $created = if ($failing -contains 'nodate') { $null } else { (Get-Date).AddMinutes(-30) }
+    $id = if ($failing -contains 'noproc') { 1 } else { 4242 }
+    [pscustomobject]@{ ProcessId = $id; Name = 'svchost.exe'; ExecutablePath = $null; CreationDate = $created }
+}
+# Never read Steam: with no -GameDir the real lookup could find a real WARDOGS folder.
+function Get-WardogsDir { $null }
 function Stop-Service {
     [CmdletBinding()] param($Name, [switch]$Force, [switch]$NoWait)
     Add-Content $Calls "stop $Name force=$($Force.IsPresent) nowait=$($NoWait.IsPresent)"
@@ -521,7 +533,7 @@ function Get-Service {
     }.GetNewClosure())
     $o
 }
-foreach ($n in 'Get-ElytraService', 'Update-Footprint', 'Get-CimInstance', 'Stop-Service', 'Get-Service') {
+foreach ($n in 'Get-ElytraService', 'Update-Footprint', 'Get-CimInstance', 'Get-WardogsDir', 'Stop-Service', 'Get-Service') {
     if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
 }
 Invoke-GuardMain
@@ -533,6 +545,27 @@ $mainCases = @(
         fail = 'none'; exit = 0; end = $true; result = 'stopped'; level = 'info'
         calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test', 'wait Stopped 30'
         out = @{ service = 'Elytra.Test'; service_state = 'Stopped'; game_running = $false }
+    }
+    @{
+        # Safety rule: a start time that cannot be read counts as fresh.
+        name = 'grace: an unreadable service start time is left alone'
+        fail = 'nodate'; exit = 0; end = $true; result = 'grace'; level = 'info'
+        calls = @()
+        out = @{ service = 'Elytra.Test'; service_state = 'Running'; game_running = $false; game_dir_found = $true }; absent = 'uptime_min'
+    }
+    @{
+        name = 'grace: a service process missing from the list is left alone'
+        fail = 'noproc'; exit = 0; end = $true; result = 'grace'; level = 'info'
+        calls = @()
+        out = @{ service = 'Elytra.Test'; service_state = 'Running'; game_running = $false }; absent = 'uptime_min'
+    }
+    @{
+        # No game folder: still stops (nothing known is running), but warns.
+        name = 'warn: no game folder is logged as a warning, and the guard still stops'
+        fail = 'nodir'; exit = 0; end = $true; result = 'stopped'; level = 'warn'
+        message = 'WARDOGS install folder not found; using known process names only'
+        calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test', 'wait Stopped 30'
+        out = @{ service = 'Elytra.Test'; service_state = 'Stopped'; game_running = $false; game_dir_found = $false }
     }
     @{
         name = 'error: a stop that fails is logged with the state, and exits 1'
@@ -618,6 +651,54 @@ foreach ($exe in $hosts) {
             if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
         }
         else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
+    }
+}
+
+# Wait-ProcessExit: false while the process lives, true once its id is gone. The
+# branch that polls when the process cannot be waited on (access denied) is not
+# run: it needs a process this user may not open, and sleeps 5 s per round.
+$waitWrapper = Join-Path $work 'wait-wrapper.ps1'
+Set-Content $waitWrapper @'
+param($Guard, $Which)
+$ErrorActionPreference = 'Stop'
+. $Guard
+if ($Which -eq 'alive') { $id = $PID }
+else {
+    # A child that has exited: nothing has its id now.
+    $me = (Get-Process -Id $PID).Path
+    $child = Start-Process $me -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru -Wait -NoNewWindow
+    $id = $child.Id
+    $child.Dispose()
+}
+$r = Wait-ProcessExit -Id $id -Milliseconds 1000
+"is_bool=$($r -is [bool])"
+"result=$r"
+'end'
+'@
+$waitCases = @(
+    @{ name = 'Wait-ProcessExit: false while the process still runs'; which = 'alive'; want = 'False' }
+    @{ name = 'Wait-ProcessExit: true when the process id does not exist'; which = 'gone'; want = 'True' }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $waitCases) {
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $waitWrapper -Guard $guard -Which $case['which'] 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = 'Stop' }
+        $why = @()
+        if ($code -ne 0) { $why += "exit $code, expected 0" }
+        if ($out -notmatch '(?m)^end\s*$') { $why += 'the wrapper did not finish' }
+        if ($out -notmatch '(?m)^is_bool=True\s*$') { $why += 'the result is not a bool' }
+        if ($out -notmatch "(?m)^result=$($case['want'])\s*$") { $why += "result is not $($case['want'])" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] $($case['name'])" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] $($case['name'])" -ForegroundColor Green }
     }
 }
 
