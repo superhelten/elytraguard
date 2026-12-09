@@ -187,13 +187,18 @@ $silentLimit = [math]::Max(15, 3 * $interval)
 if ($last) {
     if ($age -gt $silentLimit) {
         # "Disabled or missing" is wrong when the task is running (a hung run: IgnoreNew
-        # skips new starts) or has run since the last line without writing one.
+        # skips new starts; or one that only just started) or has run since the last
+        # line without writing one.
         $silent = "The guard has not logged for $([math]::Round($age)) minutes."
         $problems += if ($ran -and $running -and ((Get-Date) - $lastRun).TotalMinutes -gt $silentLimit) {
                 "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung."
             }
             elseif ($ran -and -not $running -and $lastRun -gt $last.when) {
                 "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard."
+            }
+            elseif ($ran -and $running) {
+                # Started within the silent limit: the earlier runs were the silent ones.
+                "$silent The task started $(Format-When $lastRun) and is running now."
             }
             else { "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?" }
     }

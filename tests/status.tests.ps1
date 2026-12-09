@@ -715,11 +715,12 @@ $taskCases = @(
         not  = @('Event Viewer', 'may be hung')
     }
     @{
-        # Started a moment ago: the previous runs are what stayed silent, so say nothing about this one.
-        name = 'a task that started just now with a silent log keeps the old text'
+        # Started a moment ago: it is running, so it is not disabled or missing. The log
+        # stays silent until it writes, so the verdict stays NOT OK.
+        name = 'a task that started just now with a silent log is running, not missing'
         result = 267009; lastRunAgo = 3; logAge = 40
-        want = @('The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
-        not  = @('may be hung', 'Event Viewer')
+        want = { param($t) @('ElytraGuard: NOT OK', 'The guard has not logged for 40 minutes', "The task started $(When $t) and is running now.") }
+        not  = @('disabled or missing', 'has not run for', 'may be hung', 'Event Viewer')
     }
     @{
         name = 'a task that never ran with a silent log keeps the old text'
