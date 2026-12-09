@@ -108,7 +108,12 @@ if ($last) {
         $problems += "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?"
     }
 
-    $since = (Get-Date).AddMinutes(-60)
+    # Look back at least an hour, and at least as far as the silent limit: a
+    # warning from before the last gap between runs must not drop out while
+    # the guard is not reported as silent.
+    $window = [math]::Max(60, $silentLimit)
+    $windowText = if ($window -eq 60) { 'hour' } else { "$window minutes" }
+    $since = (Get-Date).AddMinutes(-$window)
     $recent = @($lines | Where-Object { $_.when -gt $since })
     $warns = @($recent | Where-Object { $_.level -eq 'warn' })
     $errors = @($recent | Where-Object { $_.level -eq 'error' })
@@ -117,7 +122,7 @@ if ($last) {
         if ($errors) { $counts += Format-Count $errors.Count 'error' }
         if ($warns) { $counts += Format-Count $warns.Count 'warning' }
         $latest = @($recent | Where-Object { $_.level -in 'warn', 'error' })[-1]
-        $problems += "$($counts -join ' and ') in the last hour. Latest: $($latest.message)"
+        $problems += "$($counts -join ' and ') in the last $windowText. Latest: $($latest.message)"
     }
 
     $lingering = @($lines | Select-Object -Last 4 | Where-Object { $_.service_state -eq 'Running' -and $_.game_running -eq $false })
