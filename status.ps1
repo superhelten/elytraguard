@@ -31,7 +31,12 @@ function Get-Description($entry) {
         }
         'would_stop'   { 'Dry run: would have stopped Elytra' }
         'no_service'   { 'Elytra is not installed' }
-        'accepted'     { "An admin accepted Elytra's current setup" }
+        'accepted'     {
+            # Without a service name the run found no Elytra: nothing was recorded.
+            $svc = $entry.PSObject.Properties['service']
+            if ($svc -and $svc.Value) { "An admin accepted Elytra's current setup" }
+            else { 'An admin ran accept while Elytra was not installed; nothing was recorded' }
+        }
         'error'        { "Error: $($entry.message)" }
         default        { "Result '$($entry.result)'" }
     }
