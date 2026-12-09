@@ -72,6 +72,7 @@ $lines = @()
 
 $ran = $false
 $running = $false
+$lastRun = $null
 try {
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
     $info = $task | Get-ScheduledTaskInfo
@@ -83,6 +84,7 @@ try {
     if ($result -lt 0) { $result += 4294967296 }
     # Windows reports a task that never ran as 1999-11-30.
     $ran = $info.LastRunTime -is [datetime] -and $info.LastRunTime.Year -ge 2000
+    if ($ran) { $lastRun = $info.LastRunTime }
     # While it runs, LastRunTime is when the current run started.
     $running = $result -eq 267009
     if ($ran) { $taskNote += $(if ($result -eq 267009) { ", started $(Format-When $info.LastRunTime)" } else { ", last run $(Format-When $info.LastRunTime)" }) }
@@ -164,7 +166,16 @@ $silentLimit = [math]::Max(15, 3 * $interval)
 
 if ($last) {
     if ($age -gt $silentLimit) {
-        $problems += "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?"
+        # "Disabled or missing" is wrong when the task is running (a hung run: IgnoreNew
+        # skips new starts) or has run since the last line without writing one.
+        $silent = "The guard has not logged for $([math]::Round($age)) minutes."
+        $problems += if ($ran -and $running -and ((Get-Date) - $lastRun).TotalMinutes -gt $silentLimit) {
+                "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung."
+            }
+            elseif ($ran -and -not $running -and $lastRun -gt $last.when) {
+                "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard."
+            }
+            else { "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?" }
     }
 
     # Look back at least an hour, and at least as far as the silent limit: a
