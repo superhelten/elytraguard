@@ -192,8 +192,7 @@ changes it). On each run:
 
 Every run appends one JSON line to
 `C:\ProgramData\ElytraGuard\elytraguard.log`, which rotates at 1 MB. A run
-that is waiting for the game adds a `game_running` line every 5 minutes by default (`-IntervalMinutes`
-changes it).
+that is waiting for the game adds a `game_running` line every 5 minutes.
 
 ## Watching Elytra for changes
 
