@@ -36,7 +36,23 @@ $TaskName = 'ElytraGuard'
 # A run that finds the game open waits for it, for hours if need be. Stop it
 # before the task and the files go, or it outlives the removal and writes to
 # the log after the guard is gone.
-$task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+#
+# Only "no such task" means there is nothing to stop. A lookup that fails for
+# another reason (the Task Scheduler service is down, access is denied) says
+# nothing about the task, which may still be there and running: that is a
+# problem, reported at the end, never a silent "removed". "No such task" is told
+# by the error's category and id (as status.ps1 does), not by its text, which is
+# translated on non-English Windows. A missing cmdlet is not "no such task".
+$problems = New-Object System.Collections.Generic.List[string]
+$task = $null
+try { $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+catch {
+    $err = $_
+    $missing = $err.CategoryInfo.Category -eq 'ObjectNotFound' -or $err.FullyQualifiedErrorId -like '*NotFound*'
+    if (-not ($missing -and $err.Exception -isnot [Management.Automation.CommandNotFoundException])) {
+        $problems.Add("Could not read the ElytraGuard task, so it was not stopped or removed ($($err.Exception.Message.Trim())).")
+    }
+}
 if ($task) {
     # A stop that fails is said so (as install.ps1 does) and not waited for: the
     # task would still be running, and 30 s of waiting would end in a warning
@@ -132,7 +148,6 @@ if ($RemoveLogs) {
     # The baseline's seal; without the baseline it would read as deleted.
     $steps += { Remove-ElytraGuardKey 'HKLM:\SOFTWARE\ElytraGuard' }
 }
-$problems = New-Object System.Collections.Generic.List[string]
 foreach ($step in $steps) {
     try { & $step } catch { $problems.Add($_.Exception.Message) }
 }
