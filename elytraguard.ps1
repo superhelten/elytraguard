@@ -655,3 +655,7 @@ if ($AcceptElytraChanges -and $StateKey -like 'HKLM:*' -and
 }
 
 Invoke-GuardMain
+# A failed run has already exited with 1 above. Ending here keeps the last
+# native command's code (sc.exe may fail, harmlessly) from becoming the
+# script's under &, which is how the UAC wrapper above reads it.
+exit 0

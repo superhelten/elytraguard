@@ -242,6 +242,22 @@ foreach ($exe in $hosts) {
     }
 }
 
+# A stale exit code from an earlier native command must not leak out of a good
+# run: under & it becomes the script's code, which the UAC wrapper reads. With
+# no such service the guard runs no native command that would reset it.
+foreach ($exe in $hosts) {
+    Remove-Item $baseline -ErrorAction SilentlyContinue
+    New-Item $stateKey -Force | Out-Null
+    $cmd = "`$global:LASTEXITCODE = 7; & '$guard' -ServiceName ElytraGuardTestNoSuchService -AcceptElytraChanges -LogPath '$(Join-Path $work 'stale.log')' -BaselinePath '$baseline' -StateKey '$stateKey' -GameDir '$gameDir' | Out-Null; 'code=' + `$LASTEXITCODE"
+    $out = & $exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | Out-String
+    if ($out -match '(?m)^code=0\s*$') { Write-Host "pass [$exe] a good accept run ends with code 0 despite a stale one" -ForegroundColor Green }
+    else {
+        $failed++
+        Write-Host "FAIL [$exe] a good accept run ends with code 0 despite a stale one" -ForegroundColor Red
+        Write-Host ($out -replace '(?m)^', '     | ')
+    }
+}
+
 # uninstall.ps1 must stop the task before it removes it (a guard that waits for
 # the game would otherwise outlive the removal), and must not say 'removed'
 # when a file stays. It asks for admin rights, with a prompt, unless it has
