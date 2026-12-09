@@ -258,6 +258,7 @@ function Invoke-Harness([string]$dir, [string]$target, [hashtable]$params = @{},
     $s = @{
         script = (Join-Path (Split-Path $PSScriptRoot) $target); params = $params; programFiles = "$dir\pf"; programData = "$dir\pd"
         task = 'absent'; taskResult = 0; logLine = '{"result":"ok"}'; keyPath = $igKey; result = "$dir\result.json"
+        owner = 'S-1-5-32-544'  # the owner an existing log folder appears to have
     }
     foreach ($k in $scenario.Keys) { $s[$k] = $scenario[$k] }
     $s | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
@@ -306,12 +307,47 @@ Test-InstallCase 'install: defaults, files and task' $true {
     if (-not (Test-AnyContains (Get-Call $r 'New-ScheduledTaskPrincipal') '-UserId SYSTEM')) { $why.Add('not run as SYSTEM') }
     if (-not (Test-AnyContains (Get-Call $r 'Register-ScheduledTask') '-TaskName ElytraGuard')) { $why.Add('task ElytraGuard not registered') }
     if (-not (Test-AnyContains (Get-Call $r 'Set-Acl') "$dir\pd\ElytraGuard")) { $why.Add('log folder permissions not set') }
+    # Without an owner in the ACL, a user who made the folder first would keep it.
+    if (-not (Test-AnyContains (Get-Call $r 'Set-Acl') 'owner=S-1-5-32-544')) { $why.Add("log folder ACL owner is not Administrators: $((Get-Call $r 'Set-Acl') -join ' | ')") }
     foreach ($f in 'elytraguard.ps1', 'status.ps1') { if (-not (Test-Path "$dir\pf\ElytraGuard\$f")) { $why.Add("$f not copied") } }
     $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
     $reg = [array]::IndexOf($names, 'Register-ScheduledTask')
     if ($reg -lt 0 -or [array]::IndexOf($names, 'Start-ScheduledTask') -lt $reg) { $why.Add("register/start order: $($names -join ', ')") }
     if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
     if (-not (Test-AnyContains $r.lines 'First run logged: {"result":"ok"}')) { $why.Add('first log line not shown') }
+}
+
+# A log folder that already exists is used only if Administrators or SYSTEM own
+# it; one made first by a normal user (or a link) is refused before anything
+# is changed. The owner is faked by the harness; a link is a real junction.
+foreach ($c in @(
+        @{ owner = 'S-1-5-32-544'; ok = $true }, @{ owner = 'S-1-5-18'; ok = $true }
+        @{ owner = 'S-1-5-21-1-2-3-1001'; ok = $false }, @{ owner = 'S-1-1-0'; ok = $false }
+    )) {
+    Test-InstallCase "install: an existing log folder owned by $($c['owner']) is $(if ($c['ok']) { 'used' } else { 'refused' })" $true {
+        param($dir, $why)
+        New-Item -ItemType Directory "$dir\pd\ElytraGuard" | Out-Null
+        $r = Invoke-Harness $dir 'install.ps1' @{} @{ owner = $c['owner'] }
+        if ($c['ok']) {
+            if ($r.error) { $why.Add("error: $($r.error)") }
+            if (-not (Test-AnyContains (Get-Call $r 'Set-Acl') 'owner=S-1-5-32-544')) { $why.Add('log folder ACL owner is not Administrators') }
+            return
+        }
+        if (-not $r.error.Contains($c['owner'])) { $why.Add("the error does not name the owner, it says '$($r.error)'") }
+        if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
+        if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
+    }
+}
+Test-InstallCase 'install: a log folder that is a link is refused' $true {
+    param($dir, $why)
+    New-Item -ItemType Directory "$dir\elsewhere" | Out-Null
+    New-Item -ItemType Junction -Path "$dir\pd\ElytraGuard" -Target "$dir\elsewhere" | Out-Null
+    try { $r = Invoke-Harness $dir 'install.ps1' }
+    # Delete only the link (not recursive), so nothing behind it is touched.
+    finally { [IO.Directory]::Delete("$dir\pd\ElytraGuard") }
+    if (-not $r.error.Contains('reparse point')) { $why.Add("the error does not say it is a link, it says '$($r.error)'") }
+    if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
+    if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
 }
 
 # The limits of -IntervalMinutes (1 to 60) and -GraceMinutes (1 to 120).

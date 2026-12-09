@@ -55,7 +55,21 @@ function New-ScheduledTaskTrigger { Add-Call 'New-ScheduledTaskTrigger' $args; '
 function New-ScheduledTaskSettingsSet { Add-Call 'New-ScheduledTaskSettingsSet' $args; 'SETTINGS' }
 function New-ScheduledTaskPrincipal { Add-Call 'New-ScheduledTaskPrincipal' $args; 'PRINCIPAL' }
 function Register-ScheduledTask { Add-Call 'Register-ScheduledTask' $args }
-function Set-Acl { Add-Call 'Set-Acl' ($args | Where-Object { $_ -is [string] }) }
+# Set-Acl notes the path and the owner of the ACL it was given ('none' when the
+# ACL has no owner, which leaves the creator as the owner).
+function Set-Acl {
+    $acl = $args | Where-Object { $_ -isnot [string] } | Select-Object -First 1
+    $owner = 'none'
+    try { $o = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]); if ($o) { $owner = $o.Value } } catch { }
+    Add-Call 'Set-Acl' (@($args | Where-Object { $_ -is [string] }) + "owner=$owner")
+}
+# The scenario names the owner of the log folder: a test cannot make a folder
+# that another user owns.
+function Get-Acl {
+    $acl = New-Object psobject
+    $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { param($type) New-Object System.Security.Principal.SecurityIdentifier($global:EGT.owner) }
+    $acl
+}
 function Get-ScheduledTaskInfo { [pscustomobject]@{ LastTaskResult = [int]$global:EGT.taskResult } }
 # A first run that logs: the line the guard would write. Empty: it never logs.
 function Start-ScheduledTask {
