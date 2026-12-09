@@ -184,6 +184,18 @@ if ($last) {
         $problems += "$($counts -join ' and ') in the last $windowText. Latest: $($latest.message)"
     }
 
+    # A failed rotation is logged at level info (a warning every run would fill
+    # the event log), so the counts above never see it, and a log held open by a
+    # shipper grows unseen. The guard drops the field on the next run that does
+    # not fail, so only the last line counts.
+    $rotate = $last.PSObject.Properties['log_rotate']
+    if ($rotate -and "$($rotate.Value)".StartsWith('failed', [StringComparison]::Ordinal)) {
+        $reason = ("$($rotate.Value)" -replace '^failed:?\s*', '' -replace '\s+', ' ').Trim()
+        if ($reason.Length -gt 120) { $reason = $reason.Substring(0, 117) + '...' }
+        if (-not $reason) { $reason = 'no reason given' }
+        $problems += "The log could not be rotated ($reason); it will keep growing until the file is released."
+    }
+
     $lingering = @($lines | Select-Object -Last 4 | Where-Object { $_.service_state -eq 'Running' -and $_.game_running -eq $false })
     if ($lingering.Count -ge 4) { $problems += 'Elytra has kept running without WARDOGS for the last 4 checks.' }
 }

@@ -315,6 +315,64 @@ $cases = @(
         exit = 0
         want = { @(" - $((Get-Date).ToString('MM-dd')) ", 'Nothing to do, Elytra already stopped (2 checks)') }
     }
+    # A rotation that fails (a log shipper holds the file) is logged at level info,
+    # on that run's line only, so nothing else in status.ps1 would see a log that
+    # grows past 1 MB. Only the last line counts: the guard drops the field on
+    # the next run that rotates (or does not need to).
+    @{
+        name = 'a failed log rotation on the last line is reported'
+        log  = { @((Line 6 idle $idle), (Line 1 idle ($idle + @{ log_rotate = 'failed: The process cannot access the file because it is being used by another process.' }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'The log could not be rotated (The process cannot access the file because it is being used by another process.)',
+                 'it will keep growing until the file is released')
+        not  = @('in the last hour', 'ElytraGuard: OK')
+    }
+    @{
+        name = 'a failed log rotation is the only thing reported when the line is info'
+        log  = { @((Line 1 idle ($idle + @{ log_rotate = 'failed: locked' }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'The log could not be rotated (locked)')
+        not  = @('warning', 'error', 'has not run')
+    }
+    @{
+        # A long (or multi-line) reason is shortened to one line.
+        name = 'a long log rotation failure is shortened'
+        log  = { @((Line 1 idle ($idle + @{ log_rotate = ('failed: ' + ('x' * 300) + "`r`nsecond line") }))) }
+        exit = 1
+        want = @(('The log could not be rotated (' + ('x' * 100)), '...); it will keep growing')
+        not  = @(('x' * 130), 'second line')
+    }
+    @{
+        name = 'a last line without log_rotate says nothing about rotation'
+        log  = { @((Line 6 idle $idle), (Line 1 idle $idle)) }
+        exit = 0
+        want = @('ElytraGuard: OK')
+        not  = @('rotated', 'keep growing')
+    }
+    @{
+        # The failure is on an older line; the last run left no note, so the file was released.
+        name = 'a failed log rotation on an older line is not reported'
+        log  = { @((Line 11 idle ($idle + @{ log_rotate = 'failed: locked' })), (Line 6 idle $idle), (Line 1 idle $idle)) }
+        exit = 0
+        want = @('ElytraGuard: OK')
+        not  = @('rotated', 'keep growing', 'NOT OK')
+    }
+    @{
+        # Only a field that says 'failed' counts; an empty one does not.
+        name = 'an empty log_rotate on the last line is not reported'
+        log  = { @((Line 1 idle ($idle + @{ log_rotate = '' }))) }
+        exit = 0
+        want = @('ElytraGuard: OK')
+        not  = @('rotated', 'keep growing')
+    }
+    @{
+        # The rotation failure is also found when the older lines sit in the rotated log.
+        name = 'a failed log rotation on the last line is reported with a rotated log present'
+        log1 = { @((Line 10 idle $idle)) }
+        log  = { @((Line 1 idle ($idle + @{ log_rotate = 'failed: locked' }))) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'The log could not be rotated (locked)')
+    }
     @{
         name = 'Elytra updated'
         log  = { @((Line 11 idle ($idle + @{ footprint = 'recorded' })), (Line 6 idle ($idle + @{ footprint = 'same' })),

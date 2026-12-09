@@ -109,7 +109,7 @@ It shows `NOT OK` and exits with code 1 for:
 
 - a task that is disabled or has stopped running;
 - a missing or empty log;
-- warnings or errors in the log;
+- warnings or errors in the log, or a log that could not be rotated;
 - Elytra still running without the game after several runs.
 
 The line about the scheduled task is what an ordinary prompt shows: it may not see the task, which
@@ -194,8 +194,11 @@ changes it). On each run:
 4. Otherwise, stop the service.
 
 Every run appends one JSON line to
-`C:\ProgramData\ElytraGuard\elytraguard.log`, which rotates at 1 MB. A run
-that is waiting for the game adds a `game_running` line every 5 minutes.
+`C:\ProgramData\ElytraGuard\elytraguard.log`, which rotates at 1 MB. If the
+rotation fails (a log shipper holds the file open), the guard tries again on
+the next run, and the line says so in its `log_rotate` field; `status.ps1`
+then reports that the log could not be rotated. A run that is waiting for the
+game adds a `game_running` line every 5 minutes.
 
 Warnings and errors also appear in Event Viewer > Windows Logs > Application,
 source `ElytraGuard` (event ID 1001 for a warning, 1002 for an error).
