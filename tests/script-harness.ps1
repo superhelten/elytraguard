@@ -77,6 +77,12 @@ function Copy-Item {
     if ($global:EGT.PSObject.Properties['linkAfterCopy'] -and -not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $logLink)) {
         New-Item -ItemType Junction -Path $logLink -Target $global:EGT.linkAfterCopy | Out-Null
     }
+    # fileAfterCopy (optional): a user makes the log folder, with a log file in it,
+    # during the copy.
+    if ($global:EGT.PSObject.Properties['fileAfterCopy'] -and -not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $logLink)) {
+        New-Item -ItemType Directory -Path $logLink | Out-Null
+        Set-Content -LiteralPath (Join-Path $logLink 'elytraguard.log') -Value 'x'
+    }
     Microsoft.PowerShell.Management\Copy-Item -LiteralPath $Path -Destination $Destination -Force:$Force
 }
 # Set-Acl notes the path and the owner of the ACL it was given ('none' when the

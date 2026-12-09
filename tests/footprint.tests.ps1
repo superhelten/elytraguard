@@ -868,6 +868,15 @@ Test-InstallCase 'install: a log folder made by a normal user after the first ch
     if (Test-AnyContains $r.calls 'Set-Acl') { $why.Add("Set-Acl was called: $((Get-Call $r 'Set-Acl') -join ' | ')") }
     if (Test-AnyContains $r.calls 'Register-ScheduledTask') { $why.Add('the task was registered') }
 }
+# A folder that a user of the same SID makes during the stop and the copy, with a
+# log file in it, must not pass as "made by this run" (owner = the installing user).
+Test-InstallCase 'install: a log folder with a file in it made during the copy says the install stopped halfway' $true {
+    param($dir, $why)
+    $r = Invoke-Harness $dir 'install.ps1' @{} @{ owner = $igMe; fileAfterCopy = $true }
+    if (-not $r.error.Contains('halfway')) { $why.Add("the error does not say the install stopped halfway, it says '$($r.error)'") }
+    if (Test-AnyContains $r.calls 'Set-Acl') { $why.Add('Set-Acl was called') }
+    if (Test-AnyContains $r.calls 'Register-ScheduledTask') { $why.Add('the task was registered') }
+}
 Test-InstallCase 'install: a log folder that is a link is refused' $true {
     param($dir, $why)
     New-Item -ItemType Directory "$dir\elsewhere" | Out-Null
