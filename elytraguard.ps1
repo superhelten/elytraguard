@@ -90,6 +90,7 @@ $script:RemovedRecord = @()
 
 $WardogsAppId = '1867240'
 $KnownGameProcesses = @('WardogsLauncher-Shipping', 'WardogsClient-Win64-Shipping')
+$GuardEventSource = 'ElytraGuard'
 
 # The ACL for a folder the guard makes itself: SYSTEM and Administrators write,
 # Users read, nothing inherited. The ProgramData ACL it would get otherwise lets
@@ -149,7 +150,43 @@ function New-GuardFolder {
     }
 }
 
+# Warnings and errors also go to the Application event log (source ElytraGuard,
+# registered by install.ps1), where someone who never opens the log file sees
+# them. Never throws, and changes nothing else: the event log being missing,
+# full or closed to us must not fail a run or move when it stops Elytra. Not
+# written in a dry run, which is how the tests run, so they leave no events.
+function Test-GuardEventSource { [Diagnostics.EventLog]::SourceExists($GuardEventSource) }
+function Write-GuardEventEntry {
+    param([string]$Type, [int]$Id, [string]$Message)
+    [Diagnostics.EventLog]::WriteEntry($GuardEventSource, $Message, [Diagnostics.EventLogEntryType]$Type, $Id)
+}
+function Write-GuardEvent {
+    param([hashtable]$Entry)
+    try {
+        if ($DryRun -or $null -eq $Entry -or -not $Entry.ContainsKey('level')) { return }
+        # One fixed id per level, so an alert can match on it.
+        $level = "$($Entry['level'])"
+        if ($level -eq 'warn') { $type = 'Warning'; $id = 1001 }
+        elseif ($level -eq 'error') { $type = 'Error'; $id = 1002 }
+        else { return }
+        if (-not (Test-GuardEventSource)) { return }
+        $text = if ($Entry.ContainsKey('result')) { "$($Entry['result'])" } else { '' }
+        if ($Entry.ContainsKey('message') -and $Entry['message']) { $text = "${text}: $($Entry['message'])" }
+        if ($text.Length -gt 2000) { $text = $text.Substring(0, 2000) }
+        Write-GuardEventEntry $type $id $text
+    }
+    catch { }
+}
+
+# The event is tried whatever happens to the file log: a log folder that is a
+# link, or a write that fails, is when someone most needs to hear of it.
 function Write-GuardLog {
+    param([hashtable]$Entry)
+    try { Write-GuardLogFile $Entry }
+    finally { Write-GuardEvent $Entry }
+}
+
+function Write-GuardLogFile {
     param([hashtable]$Entry)
     # Skip, never throw: a throw here would change when the guard stops Elytra.
     if (Test-GuardLink (Split-Path $LogPath)) {

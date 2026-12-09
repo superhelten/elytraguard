@@ -111,6 +111,20 @@ foreach ($rule in @(
 }
 Set-Acl -LiteralPath $LogDir -AclObject $acl
 
+# The guard writes its warnings and errors to the Windows Application event log
+# under this source (Event Viewer > Windows Logs > Application). Registering a
+# source needs admin rights, which this script has. The guard works without it
+# and writes no events then, so a failure here warns and the install goes on.
+$EventSource = 'ElytraGuard'
+try {
+    if (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$EventSource")) {
+        # New-EventLog does not exist in PowerShell 7.
+        if (Get-Command New-EventLog -ErrorAction SilentlyContinue) { New-EventLog -LogName Application -Source $EventSource }
+        else { [Diagnostics.EventLog]::CreateEventSource($EventSource, 'Application') }
+    }
+}
+catch { Write-Warning "Could not register the event log source $EventSource ($($_.Exception.Message)); warnings and errors will only be in the log file." }
+
 $script = Join-Path $BinDir 'elytraguard.ps1'
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -GraceMinutes $GraceMinutes -IntervalMinutes $IntervalMinutes"

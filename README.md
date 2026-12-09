@@ -194,6 +194,9 @@ Every run appends one JSON line to
 `C:\ProgramData\ElytraGuard\elytraguard.log`, which rotates at 1 MB. A run
 that is waiting for the game adds a `game_running` line every 5 minutes.
 
+Warnings and errors also appear in Event Viewer > Windows Logs > Application,
+source `ElytraGuard` (event ID 1001 for a warning, 1002 for an error).
+
 ## Watching Elytra for changes
 
 A game update can change what Elytra installs, for example by adding a

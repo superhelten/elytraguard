@@ -113,7 +113,20 @@ function Remove-ElytraGuardKey([string]$Path) {
     catch { throw "Could not remove $Path ($($_.Exception.Message))." }
 }
 
-$steps = @({ Remove-ElytraGuardFolder (Join-Path $env:ProgramFiles 'ElytraGuard') -SetupOwnsRoot })
+# The Application event log source install.ps1 registered. The events already
+# written stay in the log; only the source goes. Not there is fine.
+function Remove-ElytraGuardEventSource {
+    $source = 'ElytraGuard'
+    if (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$source")) { return }
+    try {
+        # Remove-EventLog does not exist in PowerShell 7.
+        if (Get-Command Remove-EventLog -ErrorAction SilentlyContinue) { Remove-EventLog -Source $source }
+        else { [Diagnostics.EventLog]::DeleteEventSource($source) }
+    }
+    catch { throw "Could not remove the event log source $source ($($_.Exception.Message))." }
+}
+
+$steps = @({ Remove-ElytraGuardFolder (Join-Path $env:ProgramFiles 'ElytraGuard') -SetupOwnsRoot }, { Remove-ElytraGuardEventSource })
 if ($RemoveLogs) {
     $steps += { Remove-ElytraGuardFolder (Join-Path $env:ProgramData 'ElytraGuard') }
     # The baseline's seal; without the baseline it would read as deleted.
