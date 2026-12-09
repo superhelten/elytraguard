@@ -37,9 +37,11 @@ function Get-Description($entry) {
         'would_stop'   { 'Dry run: would have stopped Elytra' }
         'no_service'   { 'Elytra is not installed' }
         'accepted'     {
-            # Without a service name the run found no Elytra: nothing was recorded.
+            # Without a service name the run found no Elytra. It then logs footprint
+            # 'accepted' only when it removed the old record (baseline file or seal).
             $svc = $entry.PSObject.Properties['service']
             if ($svc -and $svc.Value) { "An admin accepted Elytra's current setup" }
+            elseif ($entry.footprint -eq 'accepted') { "An admin accepted that Elytra is gone; its old record of Elytra's setup was removed" }
             else { 'An admin ran accept while Elytra was not installed; nothing was recorded' }
         }
         'error'        { "Error: $($entry.message)" }

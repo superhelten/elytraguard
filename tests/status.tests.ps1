@@ -415,12 +415,21 @@ $cases = @(
         want = @('ElytraGuard: OK', "An admin accepted Elytra's current setup")
     }
     @{
-        # -AcceptElytraChanges without Elytra records nothing and logs no service name.
+        # -AcceptElytraChanges without Elytra logs no service name; footprint 'accepted'
+        # means it removed the old record (baseline file and/or seal).
         name = 'changes accepted without Elytra installed'
         log  = { @((Line 1 accepted ($idle + @{ footprint = 'accepted'; service = $null }))) }
         exit = 0
+        want = @('ElytraGuard: OK', "An admin accepted that Elytra is gone; its old record of Elytra's setup was removed")
+        not  = @('accepted Elytra', 'nothing was recorded')
+    }
+    @{
+        # No service and no footprint: there was no record or seal to remove.
+        name = 'accept without Elytra and without a record to remove'
+        log  = { @((Line 1 accepted ($idle + @{ service = $null }))) }
+        exit = 0
         want = @('ElytraGuard: OK', 'An admin ran accept while Elytra was not installed; nothing was recorded')
-        not  = @('accepted Elytra')
+        not  = @('accepted Elytra', 'was removed')
     }
     @{
         name = 'empty log'
