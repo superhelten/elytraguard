@@ -233,7 +233,10 @@ service, driver or task, or Elytra's folder left behind without its service.
 
 The record is `C:\ProgramData\ElytraGuard\elytra-baseline.json`. Like the
 log, only SYSTEM and Administrators can change it, so a program running
-without admin rights can't rewrite it to hide a change. Each time the guard
+without admin rights can't rewrite it to hide a change. (That holds for a
+folder the installer or the guard made: a folder that was already there is
+left as it is, and if the guard can't lock a new one down, the log line says
+`Could not lock down` as a warning.) Each time the guard
 saves it, it also stores its SHA-256 in the registry under
 `HKLM\SOFTWARE\ElytraGuard`. A record that has been deleted, edited, or has
 no matching hash is a warning (`"footprint": "unverified"`), never a quiet
