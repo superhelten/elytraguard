@@ -734,6 +734,7 @@ else {
 # that run it are skipped, with a note, when the tests run without them.
 $igAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $igKey = "HKCU:\Software\ElytraGuardTests\install-$PID"
+$igMe = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value  # the SID the child process runs as
 
 function Invoke-Harness([string]$dir, [string]$target, [hashtable]$params = @{}, [hashtable]$scenario = @{}) {
     $s = @{
@@ -827,6 +828,10 @@ foreach ($c in @(
 foreach ($c in @(
         @{ owner = 'S-1-5-32-544'; ok = $true }, @{ owner = 'S-1-5-18'; ok = $true }
         @{ owner = 'S-1-5-21-1-2-3-1001'; ok = $false }, @{ owner = 'S-1-1-0'; ok = $false }
+        # The installing user's own SID: a folder that a non-elevated process of the
+        # same user made before the install is refused (see the next case for one
+        # made by the install itself).
+        @{ owner = $igMe; ok = $false }
     )) {
     Test-InstallCase "install: an existing log folder owned by $($c['owner']) is $(if ($c['ok']) { 'used' } else { 'refused' })" $true {
         param($dir, $why)
@@ -841,6 +846,16 @@ foreach ($c in @(
         if ($r.calls.Count) { $why.Add("it went on: $($r.calls -join ' | ')") }
         if (Test-Path "$dir\pf\ElytraGuard") { $why.Add('files were copied') }
     }
+}
+# A folder made by this run (not there at the first check) may be owned by the
+# installing user: Windows can make the creator the default owner. The harness's
+# Get-Acl names that owner whether or not the folder existed.
+Test-InstallCase 'install: a log folder made by the install itself may be owned by the installing user' $true {
+    param($dir, $why)
+    $r = Invoke-Harness $dir 'install.ps1' @{} @{ owner = $igMe }
+    if ($r.error) { $why.Add("error: $($r.error)") }
+    if (-not (Test-AnyContains (Get-Call $r 'Set-Acl') 'owner=S-1-5-32-544')) { $why.Add('log folder ACL owner is not Administrators') }
+    if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
 }
 # A folder that is not there at the first check, but made by a normal user
 # before New-Item runs (while the task stops and the files are copied), is

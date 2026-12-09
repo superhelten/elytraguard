@@ -52,7 +52,12 @@ $LogDir = Join-Path $env:ProgramData 'ElytraGuard'
 # (while the task stops and the files are copied). That second check comes too
 # late to leave the machine untouched: the new files are already in place, so
 # -AfterCopy makes the message say that the install stopped halfway.
-function Assert-LogDirSafe([switch]$AfterCopy) {
+#
+# Only a folder made in this run (-MadeNow) may be owned by the installing user.
+# One that was there before is not: a non-elevated process of the same user
+# has the same SID, so it could have made it, and an elytraguard.log inside it
+# (which Set-Acl on the folder does not reset) would stay the user's to rewrite.
+function Assert-LogDirSafe([switch]$AfterCopy, [switch]$MadeNow) {
     if (-not (Test-Path -LiteralPath $LogDir)) { return }
     $existing = Get-Item -LiteralPath $LogDir -Force
     $owner = (Get-Acl -LiteralPath $LogDir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
@@ -63,8 +68,9 @@ function Assert-LogDirSafe([switch]$AfterCopy) {
     else {
         # The installing admin may own a folder made in this run (Windows can set the
         # creator as default owner instead of Administrators); that is not a threat.
-        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        if ($owner -notin 'S-1-5-32-544', 'S-1-5-18', $me) {
+        $allowed = @('S-1-5-32-544', 'S-1-5-18')
+        if ($MadeNow) { $allowed += [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        if ($owner -notin $allowed) {
             $problem = "$LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
         }
     }
@@ -74,6 +80,9 @@ function Assert-LogDirSafe([switch]$AfterCopy) {
     }
     throw "Refusing to install: $problem"
 }
+# Noted before the folder can be made here: only a folder made in this run may
+# have the installing user as its owner.
+$logDirExisted = Test-Path -LiteralPath $LogDir
 Assert-LogDirSafe
 
 # A run that finds the game open waits for it, for hours if need be, and
@@ -106,7 +115,7 @@ foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item -LiteralPath (Join-P
 # Log folder: SYSTEM and Administrators write, Users read (so a log shipper
 # running as the user can read it).
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-Assert-LogDirSafe -AfterCopy
+Assert-LogDirSafe -AfterCopy -MadeNow:(-not $logDirExisted)
 $acl = New-Object System.Security.AccessControl.DirectorySecurity
 $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
 $acl.SetAccessRuleProtection($true, $false)
