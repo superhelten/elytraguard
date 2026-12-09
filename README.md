@@ -109,7 +109,8 @@ Version 1.2.7. New versions: https://github.com/superhelten/elytraguard/releases
 It shows `NOT OK` and exits with code 1 for:
 
 - a task that is disabled or has stopped running;
-- a missing or empty log;
+- a missing or empty log, a log that cannot be read, or a log with no line the guard wrote;
+- a task that is running but has not logged for a long time (it may be hung);
 - warnings or errors in the log, or a log that could not be rotated;
 - Elytra still running without the game after several runs.
 

@@ -64,16 +64,18 @@ function Format-Count([int]$n, [string]$word) {
 # The last $Tail lines of a log file that parse as guard entries, oldest first.
 # The guard writes the log as UTF-8 without a BOM; 5.1 would read it as ANSI.
 # A file that cannot be read adds to $script:unreadable (a read error is not an
-# empty log); the lines it did hold, parsed or not, are counted in $script:rawLines.
+# empty log); the lines it did hold, parsed or not, are counted per file in
+# $script:rawFiles (the main log and <log>.1 are two files, not one).
 function Read-LogLines([string]$Path, [int]$Tail) {
     try { $raw = @(Get-Content -LiteralPath $Path -Tail $Tail -Encoding UTF8 -ErrorAction Stop) }
     catch {
         $script:unreadable += "The log at $Path could not be read: $($_.Exception.Message)"
         return @()
     }
-    $script:rawLines += @($raw | Where-Object { "$_".Trim() }).Count
     # A full tail means the file may hold more: the count is then not its size.
-    if ($raw.Count -ge $Tail) { $script:rawCapped = $true }
+    $capped = $raw.Count -ge $Tail
+    $script:rawFiles += [pscustomobject]@{ Path = $Path; Count = @($raw | Where-Object { "$_".Trim() }).Count; Capped = $capped }
+    if ($capped) { $script:rawCapped = $true }
     @($raw | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
         Where-Object { $_ -and $_.time } |
         ForEach-Object { $_ | Add-Member -NotePropertyName when -NotePropertyValue ([datetime]$_.time).ToLocalTime() -PassThru })
@@ -84,11 +86,13 @@ $lines = @()
 
 $ran = $false
 $running = $false
+$taskState = $null
 $lastRun = $null
 try {
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
     $info = $task | Get-ScheduledTaskInfo
-    $taskNote = "Scheduled task: $($task.State)"
+    $taskState = [string]$task.State
+    $taskNote = "Scheduled task: $taskState"
     if ($info.NextRunTime) { $taskNote += ", next run $(Format-When $info.NextRunTime)" }
     # The result is unsigned on Windows, but some hosts hand it over signed
     # (-2147216609 is 2147750687): compare it as a positive number.
@@ -141,7 +145,7 @@ if (-not (Test-Path -LiteralPath $LogPath)) {
 }
 else {
     $unreadable = @()
-    $rawLines = 0
+    $rawFiles = @()
     $rawCapped = $false
     $lines = @(Read-LogLines $LogPath 200)
     # Right after a rotation the guard's log holds only a few lines; what came
@@ -153,10 +157,18 @@ else {
     }
     # An unreadable log is a problem, never an empty one.
     $problems += $unreadable
-    if (-not $lines -and -not $unreadable -and $rawLines) {
-        # Only the tail was read: say so, rather than give its size as the log's.
-        $problems += if ($rawCapped) { "None of the last $(Format-Count $rawLines 'line') of the log at $LogPath are readable as guard entries." }
-            else { "The log at $LogPath has $(Format-Count $rawLines 'line'), none readable as guard entries." }
+    $older = if ($rawFiles.Count -gt 1 -and $rawFiles[1].Count) { $rawFiles[1] }
+    if (-not $lines -and -not $unreadable -and $rawFiles -and ($rawFiles[0].Count -or $older)) {
+        # Each file gets its own count: the lines of <log>.1 are not the log's.
+        # Only the tail was read: say so, rather than give its size as the file's.
+        $main = $rawFiles[0]
+        $problems += if ($older) {
+                $head = "The log at $LogPath has $(Format-Count $main.Count 'line')"
+                if ($older.Capped) { "$head and none of the last $(Format-Count $older.Count 'line') of $($older.Path) are readable as guard entries." }
+                else { "$head and $($older.Path) has $(Format-Count $older.Count 'line'), none readable as guard entries." }
+            }
+            elseif ($main.Capped) { "None of the last $(Format-Count $main.Count 'line') of the log at $LogPath are readable as guard entries." }
+            else { "The log at $LogPath has $(Format-Count $main.Count 'line'), none readable as guard entries." }
     }
     elseif (-not $lines -and -not $unreadable) {
         $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet.' }
@@ -197,7 +209,9 @@ if ($last) {
         # line without writing one.
         $silent = "The guard has not logged for $([math]::Round($age)) minutes."
         $problems += if ($ran -and $running -and ((Get-Date) - $lastRun).TotalMinutes -gt $silentLimit) {
-                "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung."
+                # A line newer than the start came from this run: it logged, then went quiet.
+                if ($last.when -gt $lastRun) { "$silent The task has been running since $(Format-When $lastRun), last logged $(Format-When $last.when), and may be hung." }
+                else { "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung." }
             }
             elseif ($ran -and -not $running -and $lastRun -gt $last.when) {
                 "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard."
@@ -205,6 +219,10 @@ if ($last) {
             elseif ($ran -and $running) {
                 # Started within the silent limit: the earlier runs were the silent ones.
                 "$silent The task started $(Format-When $lastRun) and is running now."
+            }
+            elseif ($ran -and $taskState -and $taskState -ne 'Disabled') {
+                # The task was read and is enabled: the task line says so, so do not ask.
+                "The guard has not run for $([math]::Round($age)) minutes. The task is $taskState but has not started since $(Format-When $lastRun)."
             }
             else { "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?" }
     }
