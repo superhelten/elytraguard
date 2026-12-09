@@ -103,6 +103,7 @@ What happened:
   14:41-14:46  Nothing to do, Elytra already stopped (2 checks)
 
 Scheduled task 'ElytraGuard' was not found. Is ElytraGuard installed? An admin prompt shows it if it is.
+Version 1.2.7. New versions: https://github.com/superhelten/elytraguard/releases
 ```
 
 It shows `NOT OK` and exits with code 1 for:
