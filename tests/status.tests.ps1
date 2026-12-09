@@ -482,6 +482,16 @@ $cases = @(
         not  = @('has 203 lines', 'has 3 lines', '253 lines', 'is empty', 'Exception')
     }
     @{
+        # 250 lines here, none parsed: the cap was hit and the start of the log was never read.
+        # The rotated log would be stale lines before it; it must not be read or counted.
+        name = 'a long log with no line that parses does not pull in the rotated log'
+        log  = { 1..250 | ForEach-Object { "not json, line $_" } }
+        log1 = { 1..250 | ForEach-Object { "not json, old line $_" } }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'None of the last 200 lines of the log at', 'readable as guard entries')
+        not  = @('400 lines', 'last 400', '450 lines', 'elytraguard.log.1', 'has 200 lines', 'is empty', 'Exception')
+    }
+    @{
         name = 'missing log'
         log  = $null
         exit = 1

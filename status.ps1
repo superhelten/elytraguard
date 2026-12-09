@@ -146,8 +146,9 @@ else {
     $lines = @(Read-LogLines $LogPath 200)
     # Right after a rotation the guard's log holds only a few lines; what came
     # just before them is in <log>.1. Put it in front, so $lines[-1] stays the newest.
-    # (Not when the log itself could not be read: .1 would only show stale lines.)
-    if ($lines.Count -lt 200 -and -not $unreadable -and (Test-Path -LiteralPath "$LogPath.1")) {
+    # (Not when the log itself could not be read, nor when the read hit the cap:
+    # the start of the log was not read, and .1 would only show stale lines.)
+    if ($lines.Count -lt 200 -and -not $unreadable -and -not $rawCapped -and (Test-Path -LiteralPath "$LogPath.1")) {
         $lines = @(Read-LogLines "$LogPath.1" (200 - $lines.Count)) + $lines
     }
     # An unreadable log is a problem, never an empty one.
