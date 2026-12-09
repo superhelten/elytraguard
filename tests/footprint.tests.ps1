@@ -975,17 +975,34 @@ foreach ($c in $reinstall) {
 }
 
 # What install says about the first run, also on a reinstall over an old log.
-$noLog = 'The first run has not written to the log after 60 seconds; the status may show an older check until it does.'
+# What it says when no line came in 60 seconds depends on how the run stands:
+# a finished run will not write one later, a run that is going or not started may.
+$noLogRunning = 'The first run is still running and has not written to the log after 60 seconds; the status may show an older check until it does.'
+$noLogFinished = 'The first run finished without writing to the log; the status may show an older check until the next run (every 5 minutes).'
+$noLogNotStarted = 'The first run has not started after 60 seconds, so it has not written to the log; the status may show an older check until it does.'
+$noLogExited = 'The first run exited with code 1 without writing to the log; the status may show an older check until the next run (every 5 minutes).'
+$noLogSigned = 'The first run exited with code 2147750687 without writing to the log; the status may show an older check until the next run (every 5 minutes).'
 $firstRun = @(
     @{ name = 'still running while WARDOGS is open'; result = 267009; log = '{"result":"game_running"}'
         want = @('ElytraGuard installed. First run: still running (it keeps running while WARDOGS is open)') }
     @{ name = 'still running'; result = 267009; log = '{"result":"ok"}'; want = @('ElytraGuard installed. First run: still running') }
     @{ name = 'not started yet'; result = 267011; log = '{"result":"ok"}'; want = @('ElytraGuard installed. First run: not started yet') }
     @{ name = 'exited with an error'; result = 1; log = '{"result":"ok"}'; want = @('ElytraGuard installed. First run: exited with code 1') }
-    @{ name = 'never logs'; result = 0; log = ''; want = @('ElytraGuard installed. First run: finished', $noLog) }
+    @{ name = 'never logs'; result = 0; log = ''; want = @('ElytraGuard installed. First run: finished', $noLogFinished) }
+    @{ name = 'never logs, still running'; result = 267009; log = ''
+        want = @('ElytraGuard installed. First run: still running', $noLogRunning) }
+    @{ name = 'never logs, not started'; result = 267011; log = ''
+        want = @('ElytraGuard installed. First run: not started yet', $noLogNotStarted) }
+    @{ name = 'never logs, exited with an error'; result = 1; log = ''
+        want = @('ElytraGuard installed. First run: exited with code 1', $noLogExited) }
+    # Some hosts hand the result over signed: -2147216609 is 2147750687.
+    @{ name = 'signed result'; result = -2147216609; log = '{"result":"ok"}'
+        want = @('ElytraGuard installed. First run: exited with code 2147750687') }
+    @{ name = 'signed result, never logs'; result = -2147216609; log = ''
+        want = @('ElytraGuard installed. First run: exited with code 2147750687', $noLogSigned) }
     @{ name = 'logs over an old line'; result = 0; log = 'NEWLINE'; old = 'OLDLINE'
         want = @('ElytraGuard installed. First run: finished', 'First run logged: NEWLINE') }
-    @{ name = 'does not log over an old line'; result = 0; log = ''; old = 'OLDLINE'; want = @($noLog) }
+    @{ name = 'does not log over an old line'; result = 0; log = ''; old = 'OLDLINE'; want = @($noLogFinished) }
 )
 foreach ($c in $firstRun) {
     Test-InstallCase "install: first run $($c.name)" $true {
@@ -995,6 +1012,7 @@ foreach ($c in $firstRun) {
         if ($r.error) { $why.Add("error: $($r.error)") }
         foreach ($line in $c.want) { if ($r.lines -notcontains $line) { $why.Add("missing '$line'; got: $($r.lines -join ' | ')") } }
         if (-not $c.log -and (Test-AnyContains $r.lines 'First run logged')) { $why.Add('reported an old line as the first run') }
+        if (Test-AnyContains $r.lines 'code -') { $why.Add('printed a negative exit code') }
     }
 }
 
