@@ -190,6 +190,24 @@ $cases = @(
         want = @('Elytra anti-cheat is running right now')
     }
     @{
+        # The guard logs the service name it actually saw (it also finds Elytra by
+        # its program path). status.ps1 asks Windows for that name first; the
+        # default name given here does not exist, and the logged state is stale.
+        name = 'the service name in the log is the one asked about'
+        log  = { @((Line 1 idle @{ service = 'EventLog'; service_state = 'Stopped' })) }
+        exit = 0
+        want = @('Elytra anti-cheat is running right now')
+        not  = @('is stopped right now')
+    }
+    @{
+        # No such service by the logged name either: fall back to the log's state.
+        name = 'a logged service name that does not exist falls back to the log'
+        log  = { @((Line 1 idle @{ service = 'ElytraGuardTestNoSuchLoggedService'; service_state = 'Stopped' })) }
+        exit = 0
+        want = @('Elytra anti-cheat is stopped right now')
+        not  = @('running right now')
+    }
+    @{
         # Not "need an admin prompt": that is for a task that can't be read.
         name = 'missing task is reported as not found'
         log  = { @((Line 1 idle $idle)) }

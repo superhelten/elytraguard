@@ -125,8 +125,16 @@ if ($last) {
 }
 
 # Elytra's state right now; fall back to the last run if the service can't be queried.
+# The guard logs the service name it actually saw (it can find Elytra by its
+# program path too), so ask for that name first, then the default one.
+$names = @()
+$logged = if ($last) { $last.PSObject.Properties['service'] } else { $null }
+if ($logged -and $logged.Value -is [string] -and $logged.Value.Trim()) { $names += $logged.Value }
+$names += $ServiceName
 $state = $null
-try { $state = [string](Get-Service -Name $ServiceName -ErrorAction Stop).Status } catch { }
+foreach ($name in $names) {
+    try { $state = [string](Get-Service -Name $name -ErrorAction Stop).Status; break } catch { }
+}
 if (-not $state -and $last) {
     $state = if ($last.result -eq 'no_service') { 'NotInstalled' } else { $last.service_state }
 }
