@@ -312,6 +312,76 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] only valid signatures count" -ForegroundColor Green }
 
+# The log and baseline folders: ProgramData lets Users write, so a folder the
+# guard makes itself is locked down: SYSTEM and Administrators write, Users read
+# (as install.ps1 does for the log folder). A folder that is already there is
+# left alone. Here the ACL and Set-Acl are stand-ins that note the call (they
+# live in the child scope of & { } and go away after it); the rules themselves
+# are checked below, on Windows only.
+$aclWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-acl-tests-$PID"
+$newLog = Join-Path $aclWork 'newlog'
+$newBase = Join-Path $aclWork 'newbase'
+$oldDir = Join-Path $aclWork 'existing'
+New-Item -ItemType Directory -Force $oldDir | Out-Null
+$aclCalls = New-Object System.Collections.Generic.List[string]
+& {
+    function New-GuardFolderAcl { 'THE-ACL' }
+    function Set-Acl { param($LiteralPath, $AclObject) $aclCalls.Add("$LiteralPath|$AclObject") }
+    function Set-Seal { param($Hash) }
+    $LogPath = Join-Path $newLog 'elytraguard.log'
+    $BaselinePath = Join-Path $newBase 'elytra-baseline.json'
+    Write-GuardLog @{ result = 'idle' }
+    Save-Baseline ([pscustomobject]@{ files = @() })
+    # A second write into the made folders must not set the rights again.
+    Write-GuardLog @{ result = 'idle' }
+    $LogPath = Join-Path $oldDir 'elytraguard.log'
+    $BaselinePath = Join-Path $oldDir 'elytra-baseline.json'
+    Write-GuardLog @{ result = 'idle' }
+    Save-Baseline ([pscustomobject]@{ files = @() })
+}
+$why = @()
+$want = @("$newLog|THE-ACL", "$newBase|THE-ACL")
+if ((@($aclCalls) -join ' ; ') -ne ($want -join ' ; ')) { $why += "Set-Acl calls '$(@($aclCalls) -join ' ; ')', expected '$($want -join ' ; ')'" }
+foreach ($f in @(@($newLog, 'elytraguard.log'), @($newBase, 'elytra-baseline.json'), @($oldDir, 'elytraguard.log'), @($oldDir, 'elytra-baseline.json'))) {
+    if (-not (Test-Path (Join-Path $f[0] $f[1]))) { $why += "$($f[1]) was not written in $($f[0])" }
+}
+Remove-Item $aclWork -Recurse -Force
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] the guard locks down the folders it makes" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] the guard locks down the folders it makes" -ForegroundColor Green }
+
+# The rules of that ACL, read back from the object (nothing is set on disk).
+# The ACL classes exist on Windows only.
+if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Write-Host "skip [$exe] the folder ACL's rules (Windows only)" -ForegroundColor Yellow }
+else {
+    $why = @()
+    $acl = New-GuardFolderAcl
+    if (-not $acl.AreAccessRulesProtected) { $why += 'the ACL inherits from ProgramData' }
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    $rules = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object {
+            "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) inherited=$($_.IsInherited)"
+        })
+    $inh = 'ContainerInherit, ObjectInherit'
+    $readExec = [System.Security.AccessControl.FileSystemRights]'ReadAndExecute'
+    $wantRules = @("S-1-5-18 Allow FullControl $inh inherited=False", "S-1-5-32-544 Allow FullControl $inh inherited=False", "S-1-5-32-545 Allow $readExec $inh inherited=False")
+    # Users must not hold any right that changes the folder or what is in it.
+    $writeBits = [int]([System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteAttributes, WriteExtendedAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
+    foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
+        if ($r.IdentityReference.Value -eq 'S-1-5-32-545' -and (([int]$r.FileSystemRights -band $writeBits) -ne 0)) { $why += "Users can write: $($r.FileSystemRights)" }
+    }
+    if ((@($rules | Sort-Object) -join ' ; ') -ne (@($wantRules | Sort-Object) -join ' ; ')) { $why += "rules '$($rules -join ' ; ')'" }
+    if ($acl.GetOwner($sidType).Value -ne 'S-1-5-32-544') { $why += "owner '$($acl.GetOwner($sidType).Value)', expected Administrators" }
+    if ($why) {
+        $failed++
+        Write-Host "FAIL [$exe] the folder ACL's rules" -ForegroundColor Red
+        $why | ForEach-Object { Write-Host "     $_" }
+    }
+    else { Write-Host "pass [$exe] the folder ACL's rules" -ForegroundColor Green }
+}
+
 # install.ps1 and uninstall.ps1, run in a child process by tests\script-harness.ps1
 # with the scheduled task, the ACL, the registry key and the clock faked and
 # Program Files and ProgramData moved to a temp folder. The script body needs

@@ -88,9 +88,41 @@ Set-StrictMode -Version 2
 $WardogsAppId = '1867240'
 $KnownGameProcesses = @('WardogsLauncher-Shipping', 'WardogsClient-Win64-Shipping')
 
+# The ACL for a folder the guard makes itself: SYSTEM and Administrators write,
+# Users read, nothing inherited. The ProgramData ACL it would get otherwise lets
+# Users write there, and a program of theirs could then rewrite the log, or the
+# baseline whose seal is checked in the registry. Users keep read access so
+# status.ps1 and a log shipper running as the user can read the log. Built as
+# install.ps1 builds the log folder's ACL.
+function New-GuardFolderAcl {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = 'ContainerInherit, ObjectInherit'
+    foreach ($rule in @(
+            @('S-1-5-18', 'FullControl'),       # SYSTEM
+            @('S-1-5-32-544', 'FullControl'),   # Administrators
+            @('S-1-5-32-545', 'ReadAndExecute') # Users
+        )) {
+        $who = New-Object System.Security.Principal.SecurityIdentifier($rule[0])
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($who, $rule[1], $inherit, 'None', 'Allow')))
+    }
+    $acl
+}
+
+# Makes a folder the guard needs (log, baseline) and locks it down. A folder
+# that is already there is left as it is: the guard never resets the rights
+# of a folder it did not make.
+function New-GuardFolder {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path) { return }
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
+    Set-Acl -LiteralPath $Path -AclObject (New-GuardFolderAcl)
+}
+
 function Write-GuardLog {
     param([hashtable]$Entry)
-    New-Item -ItemType Directory -Path (Split-Path $LogPath) -Force | Out-Null
+    New-GuardFolder (Split-Path $LogPath)
     if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.
         try { Move-Item $LogPath "$LogPath.1" -Force } catch { }
@@ -340,7 +372,7 @@ function Set-Seal {
 
 function Save-Baseline {
     param($Footprint)
-    New-Item -ItemType Directory -Path (Split-Path $BaselinePath) -Force | Out-Null
+    New-GuardFolder (Split-Path $BaselinePath)
     $tmp = "$BaselinePath.tmp"
     $Footprint | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding UTF8
     Move-Item $tmp $BaselinePath -Force
