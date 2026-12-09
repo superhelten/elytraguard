@@ -48,7 +48,9 @@ $task = $null
 try { $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
 catch {
     $err = $_
-    $missing = $err.CategoryInfo.Category -eq 'ObjectNotFound' -or $err.FullyQualifiedErrorId -like '*NotFound*'
+    # The id is matched by its exact prefix, not '*NotFound*': NamedParameterNotFound
+    # (a code fault) ends the same way and is not "no such task".
+    $missing = $err.CategoryInfo.Category -eq 'ObjectNotFound' -or $err.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*'
     if (-not ($missing -and $err.Exception -isnot [Management.Automation.CommandNotFoundException])) {
         $problems.Add("Could not read the ElytraGuard task, so it was not stopped or removed ($($err.Exception.Message.Trim())).")
     }

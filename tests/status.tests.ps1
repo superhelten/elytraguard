@@ -640,6 +640,14 @@ $taskCases = @(
         result = 1; lastRun = $twoDaysAgo.ToString('s')
         want = @('ElytraGuard: OK', "last run $($twoDaysAgo.ToString('MM-dd HH:mm')), exited with code 1")
     }
+    @{
+        # A code fault (NamedParameterNotFound, InvalidArgument) has an id that ends in
+        # NotFound, but it says nothing about the task: it is not "was not found".
+        name = 'a task lookup that fails with NamedParameterNotFound is not "was not found"'
+        result = 0; lastRun = $twoDaysAgo.ToString('s'); taskError = 'badparam'
+        want = @('Scheduled task details could not be read', "A parameter cannot be found that matches parameter name 'Bogus'.")
+        not  = @('was not found', 'need an admin prompt')
+    }
     # A log whose last line is older than the silent limit (15 min at the default
     # interval) used to be blamed on a disabled or missing task, whatever the task
     # said. logAge is the age of that line, lastRunAgo when the task last started.
@@ -697,6 +705,7 @@ foreach ($exe in $hosts) {
             task = 'ready'; taskResult = $case.result; lastRun = $lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
             result = "$dir\result.json"; owner = 'S-1-5-32-544'; logLine = ''
         }
+        if ($case.taskError) { $scenario.taskError = $case.taskError }
         $scenario | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
         & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'script-harness.ps1') "$dir\scenario.json" | Out-Null
         $why = @()

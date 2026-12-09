@@ -1058,6 +1058,7 @@ foreach ($c in @(
         @{ name = 'a task lookup that fails (service down) is not "removed"'; taskError = 'The Task Scheduler service is not found or not running.'; problem = 'The Task Scheduler service is not found or not running.' }
         @{ name = 'a task lookup that is denied is not "removed"'; taskError = 'Tilgang nektet (0x80070005).'; problem = 'Tilgang nektet (0x80070005).' }
         @{ name = 'a missing Get-ScheduledTask cmdlet is not "no such task"'; taskError = 'nocmdlet'; problem = 'ElytraGuard-No-Such-Command' }
+        @{ name = 'a code fault whose id ends in NotFound (NamedParameterNotFound) is not "no such task"'; taskError = 'badparam'; problem = "A parameter cannot be found that matches parameter name 'Bogus'." }
         @{ name = 'no such task (by its error category, not its text) is still "removed"'; taskError = 'notfound'; problem = '' }
     )) {
     Test-InstallCase "uninstall: $($c.name)" $true {
