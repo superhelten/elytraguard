@@ -106,6 +106,67 @@ $cases = @(
         want = @('Elytra started recently, waiting', 'could not read when it started')
         not  = @('(2 checks)')
     }
+    # Each verdict and each line of text status.ps1 can say, tied to the state
+    # that must produce it (the log line and Elytra's state), so a text that
+    # says something else than what happened fails here.
+    @{
+        name = 'dry run says nothing was stopped'
+        log  = { @((Line 1 would_stop $waiting)) }
+        exit = 0
+        want = @('Dry run: would have stopped Elytra')
+        not  = @('WARDOGS closed', 'Nothing to do')
+    }
+    @{
+        name = 'an unknown result is shown as it was logged'
+        log  = { @((Line 1 frobnicated @{ service_state = 'Stopped' })) }
+        exit = 0
+        want = @("Result 'frobnicated'")
+    }
+    @{
+        # idle is logged for any state but Running; "already stopped" is only true for Stopped.
+        name = 'idle while Elytra is stopping is not called stopped'
+        log  = { @((Line 3 idle $idle), (Line 2 idle $idle), (Line 1 idle @{ service_state = 'Stop Pending' })) }
+        exit = 0
+        want = @('Nothing to do, Elytra already stopped (2 checks)', 'Nothing to do, Elytra was not running (Stop Pending)',
+                 "Elytra anti-cheat is 'Stop Pending' right now")
+        not  = @('already stopped (3 checks)')
+    }
+    @{
+        name = 'game open at the last check says it is left alone'
+        log  = { @((Line 1 game_running $playing)) }
+        exit = 0
+        want = @('Elytra anti-cheat is running right now', 'WARDOGS was open at the last check, so it is left alone')
+        not  = @('started recently', 'could not read when it started')
+    }
+    @{
+        name = 'grace with uptime_min says the guard stops it if WARDOGS stays closed'
+        log  = { @((Line 1 grace $waiting)) }
+        exit = 0
+        want = @('Elytra anti-cheat is running right now', 'It started recently; the guard stops it if WARDOGS stays closed')
+        not  = @('WARDOGS was open', 'could not read when it started')
+    }
+    @{
+        name = 'grace without uptime_min says the guard leaves it alone'
+        log  = { @((Line 1 grace @{ service_state = 'Running'; game_running = $false })) }
+        exit = 0
+        want = @('Elytra is running, the guard could not read when it started; left alone',
+                 'The guard could not read when it started, so it leaves it alone')
+        not  = @('started recently')
+    }
+    @{
+        name = 'errors and warnings are counted apart'
+        log  = { @((Line 3 game_running ($playing + @{ level = 'warn'; message = 'one' })), (Line 2 game_running ($playing + @{ level = 'warn'; message = 'two' })),
+                   (Line 1 error @{ level = 'error'; message = 'boom'; service_state = 'Running' })) }
+        exit = 1
+        want = @('1 error and 2 warnings in the last hour. Latest: boom', 'Error: boom')
+    }
+    @{
+        name = 'a check more than two hours ago is told in hours'
+        log  = { @((Line 180 idle $idle)) }
+        exit = 1
+        want = @('The guard has not run for 180 minutes', 'Last check 3 h ago')
+        not  = @('min ago')
+    }
     @{
         name = 'guard stopped running'
         log  = { @((Line 35 idle $idle), (Line 30 idle $idle)) }
