@@ -418,6 +418,51 @@ foreach ($bad in @(@{ IntervalMinutes = 0 }, @{ IntervalMinutes = 61 }, @{ Grace
     }
 }
 
+# A guard that is running (it waits for the game, up to a day) must be stopped
+# before the files are copied and the task is registered again, or the new
+# install changes nothing: -MultipleInstances IgnoreNew makes a start a no-op.
+$stopStuck = 'WARNING: The ElytraGuard task did not stop within 30 seconds; installing anyway.'
+$stopFailed = 'WARNING: Could not stop the ElytraGuard task (access denied); installing anyway.'
+$reinstall = @(
+    @{ name = 'a running task is stopped before the copy and the registration'; task = 'running'; stop = $true }
+    @{ name = 'an idle task is not stopped'; task = 'ready'; stop = $false }
+    @{ name = 'no task, nothing to stop'; task = 'absent'; stop = $false }
+    @{ name = 'a task that will not stop: warns after 30 seconds and goes on'; task = 'stuck'; stop = $true; warn = $stopStuck }
+    @{ name = 'a stop that fails: warns and goes on'; task = 'running'; stop = $true; warn = $stopFailed; stopError = 'access denied' }
+)
+foreach ($c in $reinstall) {
+    Test-InstallCase "install: $($c.name)" $true {
+        param($dir, $why)
+        $scenario = @{ task = $c.task }
+        if ($c['stopError']) { $scenario['stopError'] = $c['stopError'] }
+        $r = Invoke-Harness $dir 'install.ps1' @{} $scenario
+        if ($r.error) { $why.Add("error: $($r.error)") }
+        $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
+        $stopAt = [array]::IndexOf($names, 'Stop-ScheduledTask')
+        if ($c.stop) {
+            if ($stopAt -lt 0) { $why.Add("no Stop-ScheduledTask: $($names -join ', ')") }
+            elseif (-not (Test-AnyContains (Get-Call $r 'Stop-ScheduledTask') '-TaskName ElytraGuard')) { $why.Add('the stop does not name the task') }
+            # The first copy and the registration both come after the stop.
+            foreach ($later in 'Copy-Item', 'Register-ScheduledTask', 'Start-ScheduledTask') {
+                $at = [array]::IndexOf($names, $later)
+                if ($at -lt 0) { $why.Add("no $later after the stop") }
+                elseif ($stopAt -ge 0 -and $at -lt $stopAt) { $why.Add("$later came before the stop: $($names -join ', ')") }
+            }
+        }
+        elseif ($stopAt -ge 0) { $why.Add("it stopped a task that was not running: $($names -join ', ')") }
+        # The install goes on whatever the stop did: the files and the report.
+        if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
+        if (-not (Test-Path "$dir\pf\ElytraGuard\elytraguard.ps1")) { $why.Add('elytraguard.ps1 not copied') }
+        if ($c['warn']) { if ($r.lines -notcontains $c['warn']) { $why.Add("no warning '$($c['warn'])': $($r.lines -join ' | ')") } }
+        elseif (Test-AnyContains $r.lines 'WARNING') { $why.Add("unexpected warning: $($r.lines -join ' | ')") }
+        # The wait is on the fake clock: the whole 30 s for a task that will not
+        # stop (its first run logs at once, so a second or so more), less for one
+        # that stops, none when nothing runs or the stop itself failed.
+        if ($c.task -eq 'stuck') { if ($r.clock -lt 30 -or $r.clock -ge 40) { $why.Add("the clock moved $($r.clock) s, expected about 30") } }
+        elseif ($r.clock -ge 30) { $why.Add("the clock moved $($r.clock) s, expected under 30") }
+    }
+}
+
 # What install says about the first run, also on a reinstall over an old log.
 $noLog = 'The first run has not written to the log after 60 seconds; the status may show an older check until it does.'
 $firstRun = @(

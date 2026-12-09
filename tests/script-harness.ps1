@@ -38,7 +38,8 @@ function Start-Sleep {
     $global:now = $global:now.AddMilliseconds($ms)
 }
 
-# The task: absent, ready, running until stopped, or running whatever happens.
+# The task: absent, ready, running until stopped, or running whatever happens
+# ('stuck'; with stopError the stop fails).
 function Get-ScheduledTask {
     $state = switch ($global:EGT.task) {
         'absent' { return $null }
@@ -48,13 +49,24 @@ function Get-ScheduledTask {
     }
     [pscustomobject]@{ TaskName = 'ElytraGuard'; State = $state }
 }
-function Stop-ScheduledTask { $global:stopped = $true; Add-Call 'Stop-ScheduledTask' $args }
+function Stop-ScheduledTask {
+    Add-Call 'Stop-ScheduledTask' $args
+    # stopError: the scenario's text for a stop that fails.
+    if ($global:EGT.PSObject.Properties['stopError']) { throw $global:EGT.stopError; return }
+    $global:stopped = $true
+}
 function Unregister-ScheduledTask { Add-Call 'Unregister-ScheduledTask' $args }
 function New-ScheduledTaskAction { Add-Call 'New-ScheduledTaskAction' $args; 'ACTION' }
 function New-ScheduledTaskTrigger { Add-Call 'New-ScheduledTaskTrigger' $args; 'TRIGGER' }
 function New-ScheduledTaskSettingsSet { Add-Call 'New-ScheduledTaskSettingsSet' $args; 'SETTINGS' }
 function New-ScheduledTaskPrincipal { Add-Call 'New-ScheduledTaskPrincipal' $args; 'PRINCIPAL' }
 function Register-ScheduledTask { Add-Call 'Register-ScheduledTask' $args }
+# Copy-Item only notes that it ran, so a test can see it came after a stop.
+function Copy-Item {
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [Parameter(Position = 1)][string]$Destination, [switch]$Force)
+    Add-Call 'Copy-Item' @($Path, $Destination)
+    Microsoft.PowerShell.Management\Copy-Item -Path $Path -Destination $Destination -Force:$Force
+}
 # Set-Acl notes the path and the owner of the ACL it was given ('none' when the
 # ACL has no owner, which leaves the creator as the owner).
 function Set-Acl {
