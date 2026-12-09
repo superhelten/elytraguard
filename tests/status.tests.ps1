@@ -544,6 +544,13 @@ $taskCases = @(
         not  = @('the guard has not run yet')
     }
     @{
+        # First run after a fresh install, still running: no log yet is expected, not a wrong log path.
+        name = 'a task that runs now with no log yet says it is running'
+        result = 267009; lastRun = $twoDaysAgo.ToString('s'); noLog = $true
+        want = @('ElytraGuard: NOT OK', 'running now and has not written one')
+        not  = @('has run', 'log path different', 'Is ElytraGuard installed?')
+    }
+    @{
         name = 'a task that never ran with no log is still reported as not installed'
         result = 267011; lastRun = $never; noLog = $true
         want = @('ElytraGuard: NOT OK', 'No log at', 'Is ElytraGuard installed?')
