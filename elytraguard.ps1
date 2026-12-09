@@ -175,7 +175,7 @@ function Get-List {
 function Get-Signer {
     param([string]$Path)
     $none = [pscustomobject]@{ signer = ''; thumbprint = ''; chain = '' }
-    $sig = Get-AuthenticodeSignature -FilePath $Path
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
     if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate) { return $none }
     $cert = $sig.SignerCertificate
     $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
@@ -221,11 +221,14 @@ function Get-ElytraFootprint {
         if ($f.PSObject.Properties['thumbprint']) { $known[$f.sha256] = $f }
     }
     $files = @()
-    if (-not $inWindows -and (Test-Path $dir)) {
-        $files = @(Get-ChildItem $dir -Recurse -File -Include *.exe, *.dll, *.sys -ErrorAction SilentlyContinue |
+    if (-not $inWindows -and (Test-Path -LiteralPath $dir)) {
+        # -LiteralPath, since a folder may hold [ ]. No -Include: Windows PowerShell 5.1 ignores it
+        # together with -LiteralPath and -Recurse, so the extension is checked here.
+        $files = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.exe', '.dll', '.sys' } |
             Where-Object { -not $_.FullName.StartsWith("$($prefix)Content\", [StringComparison]::OrdinalIgnoreCase) } |
             Sort-Object FullName | ForEach-Object {
-                $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+                $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
                 $s = if ($known.ContainsKey($hash)) { $known[$hash] } else { Get-Signer $_.FullName }
                 [pscustomobject]@{
                     path = $_.FullName.Substring($prefix.Length); sha256 = $hash
@@ -384,7 +387,7 @@ function Update-Footprint {
             Remove-ItemProperty $StateKey -Name BaselineSha256 -ErrorAction SilentlyContinue
             $Entry.footprint = 'accepted'
         }
-        elseif ($dir -and (Test-Path $dir)) {
+        elseif ($dir -and (Test-Path -LiteralPath $dir)) {
             $Entry.footprint = 'changed'
             $Entry.level = 'warn'
             Add-Message $Entry 'Elytra changed: its service is gone but its folder is still there'
