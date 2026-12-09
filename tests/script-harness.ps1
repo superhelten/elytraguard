@@ -87,7 +87,13 @@ function Get-Acl {
     $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { param($type) New-Object System.Security.Principal.SecurityIdentifier($global:EGT.owner) }
     $acl
 }
-function Get-ScheduledTaskInfo { [pscustomobject]@{ LastTaskResult = [int]$global:EGT.taskResult } }
+# lastRun (optional, a date string) is when the task last ran; without it the task
+# never ran, which Windows reports as 1999-11-30. [long]: the real result is
+# unsigned, so 2147750687 is possible.
+function Get-ScheduledTaskInfo {
+    $run = if ($global:EGT.PSObject.Properties['lastRun']) { [datetime]$global:EGT.lastRun } else { [datetime]'1999-11-30' }
+    [pscustomobject]@{ LastTaskResult = [long]$global:EGT.taskResult; LastRunTime = $run }
+}
 # A first run that logs: the line the guard would write. Empty: it never logs.
 function Start-ScheduledTask {
     Add-Call 'Start-ScheduledTask' $args

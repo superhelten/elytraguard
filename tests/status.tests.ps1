@@ -344,7 +344,7 @@ $cases = @(
         task = 'Disabled'
         exit = 1
         want = { @('ElytraGuard: NOT OK', "The $taskName task is disabled.", 'Scheduled task: Disabled') }
-        not  = @('was not found', 'need an admin prompt', 'has not run')
+        not  = @('was not found', 'need an admin prompt', 'The guard has not run')
     }
 )
 
@@ -416,6 +416,90 @@ foreach ($exe in $hosts) {
         else {
             Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green
         }
+    }
+}
+
+# What status.ps1 says about the task's last run. A real task cannot be made to
+# end with a given result, so these run status.ps1 in tests\script-harness.ps1,
+# where Get-ScheduledTask and Get-ScheduledTaskInfo are faked ('taskResult' is
+# the last result, 'lastRun' when it ran; without 'lastRun' it never ran).
+# No admin rights needed. The verdict and exit code do not depend on the result.
+$never = '1999-11-30T00:00:00'
+$twoDaysAgo = (Get-Date).Date.AddDays(-2).AddHours(3).AddMinutes(7)
+$taskCases = @(
+    @{
+        name = 'the last run time of the task is shown'
+        result = 0; lastRun = $twoDaysAgo.ToString('s')
+        want = @('ElytraGuard: OK', 'Scheduled task: Ready', "last run $($twoDaysAgo.ToString('MM-dd HH:mm'))")
+        not  = @('exited with code', 'has not run yet', 'NOT OK')
+    }
+    @{
+        name = 'a task that is running now is not flagged'
+        result = 267009; lastRun = $twoDaysAgo.ToString('s')
+        want = @('ElytraGuard: OK', "started $($twoDaysAgo.ToString('MM-dd HH:mm'))", 'running now')
+        not  = @('exited with code', 'NOT OK')
+    }
+    @{
+        name = 'a task that has not run yet says so and shows no date'
+        result = 267011; lastRun = $never
+        want = @('ElytraGuard: OK', 'Scheduled task: Ready, has not run yet')
+        not  = @('exited with code', '1999', 'last run', 'NOT OK')
+    }
+    @{
+        name = 'a skipped run is explained (signed code)'
+        result = -2147216609; lastRun = $twoDaysAgo.ToString('s')
+        want = @('ElytraGuard: OK', 'a run was skipped because the previous run was still going')
+        not  = @('exited with code')
+    }
+    @{
+        name = 'a skipped run is explained (unsigned code)'
+        result = 2147750687; lastRun = $twoDaysAgo.ToString('s')
+        want = @('ElytraGuard: OK', 'a run was skipped because the previous run was still going')
+        not  = @('exited with code')
+    }
+    @{
+        name = 'a run stopped by the time limit is explained'
+        result = 267014; lastRun = $twoDaysAgo.ToString('s')
+        want = @('ElytraGuard: OK', 'stopped by the time limit or by a user')
+        not  = @('exited with code')
+    }
+    @{
+        name = 'an unknown result code is still shown as a code'
+        result = 1; lastRun = $twoDaysAgo.ToString('s')
+        want = @('ElytraGuard: OK', "last run $($twoDaysAgo.ToString('MM-dd HH:mm')), exited with code 1")
+    }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $taskCases) {
+        $dir = Join-Path $work "task-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+        New-Item -ItemType Directory -Force "$dir\pf", "$dir\pd" | Out-Null
+        $log = Join-Path $dir 'elytraguard.log'
+        Write-TestLog $log @(Line 0.5 idle $idle)
+        $scenario = @{
+            script = $status; params = @{ LogPath = $log; ServiceName = $noService }; programFiles = "$dir\pf"; programData = "$dir\pd"
+            task = 'ready'; taskResult = $case.result; lastRun = $case.lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
+            result = "$dir\result.json"; owner = 'S-1-5-32-544'; logLine = ''
+        }
+        $scenario | ConvertTo-Json -Depth 4 | Set-Content "$dir\scenario.json"
+        & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'script-harness.ps1') "$dir\scenario.json" | Out-Null
+        $why = @()
+        $out = ''
+        if (-not (Test-Path "$dir\result.json")) { $why += 'the harness wrote no result' }
+        else {
+            $r = Get-Content "$dir\result.json" -Raw | ConvertFrom-Json
+            $out = @($r.lines) -join [Environment]::NewLine
+            if ($r.error) { $why += "error: $($r.error)" }
+        }
+        foreach ($w in $case.want) { if (-not $out.Contains($w)) { $why += "missing '$w'" } }
+        foreach ($n in @($case.not)) { if ($n -and $out.Contains($n)) { $why += "unexpected '$n'" } }
+        Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            Write-Host ($out -replace '(?m)^', '     | ')
+        }
+        else { Write-Host "pass [$exe] $($case.name)" -ForegroundColor Green }
     }
 }
 
