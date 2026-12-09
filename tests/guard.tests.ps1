@@ -363,17 +363,26 @@ ${env:ProgramFiles(x86)} = $Pf86
 # see instead (functions read their caller's variables).
 function Get-ItemProperty { [CmdletBinding()] param($Path, $Name) if ($Path -eq $StandInKey) { [pscustomobject]@{ InstallPath = $StandInPath } } }
 if ((Get-Command Get-ItemProperty).CommandType -ne 'Function') { throw 'Get-ItemProperty is not the stand-in' }
-if ($Call -eq 'libs') { foreach ($l in @(Get-SteamLibraries)) { "item=$l" } }
-else { $d = Get-WardogsDir; "item=$(if ($null -eq $d) { '<null>' } else { $d })" }
+# Non-ASCII goes out as \uXXXX: the console code page would turn it into '?'.
+function Show($s) { -join ([char[]]"$s" | ForEach-Object { if ($_ -gt 126) { '\u{0:X4}' -f [int]$_ } else { $_ } }) }
+if ($Call -eq 'libs') { foreach ($l in @(Get-SteamLibraries)) { "item=$(Show $l)" } }
+else { $d = Get-WardogsDir; "item=$(if ($null -eq $d) { '<null>' } else { Show $d })" }
 'end'
 '@
+# Steam writes both files as UTF-8 without a BOM, which Windows PowerShell 5.1
+# reads as ANSI unless told otherwise. Built from code points (AE, O-slash,
+# A-ring), so this file's own encoding doesn't matter.
+$letters = -join [char[]](0xC6, 0xD8, 0xC5)
+$noBom = New-Object Text.UTF8Encoding($false)
+function Show($s) { -join ([char[]]"$s" | ForEach-Object { if ($_ -gt 126) { '\u{0:X4}' -f [int]$_ } else { $_ } }) }
 $wow = 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam'
 $plain = 'HKLM:\SOFTWARE\Valve\Steam'
 # via: which key answers ('fallback' = none). vdf: write libraryfolders.vdf
 # naming the Steam folder and both libraries, as Steam does. acfs: manifests
 # for app 1867240, in 'steam', 'lib1' or 'lib2'; make = also create the
 # install folder; raw = the manifest text, without an installdir. want: paths
-# with {steam}, {lib1}, {lib2} filled in, or '<null>'.
+# with {steam}, {lib1}, {lib2} filled in, or '<null>'. utf8 = a vdf or
+# manifest holds non-ASCII letters (utf8lib: in the first library's folder name).
 $steamCases = @(
     @{
         # Every branch of the vdf parse: doubled backslashes become single
@@ -430,6 +439,27 @@ $steamCases = @(
         acfs = @(@{ in = 'lib2'; dir = 'WARDOGS'; make = $true; raw = $true })
         want = '<null>'
     }
+    @{
+        # Windows PowerShell 5.1 would read the vdf as ANSI: the library comes
+        # back as 'Spill ' + 2 wrong characters per letter, and no such folder exists.
+        name = 'libraries: a library with non-ASCII letters in its path'
+        call = 'libs'; via = $wow; vdf = $true; utf8 = $true; utf8lib = $true
+        want = '{steam}', '{lib1}', '{lib2}'
+    }
+    @{
+        name = 'game folder: manifest in a library with non-ASCII letters in its path'
+        call = 'dir'; via = 'fallback'; vdf = $true; utf8 = $true; utf8lib = $true
+        acfs = @(@{ in = 'lib1'; dir = 'WARDOGS'; make = $true })
+        want = '{lib1}\steamapps\common\WARDOGS'
+    }
+    @{
+        # Only the manifest holds the letters (the vdf is ASCII), so this one
+        # fails when just the acf read is left as ANSI.
+        name = 'game folder: installdir with non-ASCII letters'
+        call = 'dir'; via = 'fallback'; vdf = $true; utf8 = $true
+        acfs = @(@{ in = 'lib2'; dir = "WARDOGS-$letters"; make = $true })
+        want = "{lib2}\steamapps\common\WARDOGS-$letters"
+    }
 )
 foreach ($exe in $hosts) {
     foreach ($case in $steamCases) {
@@ -437,7 +467,7 @@ foreach ($exe in $hosts) {
         Remove-Item $r -Recurse -Force -ErrorAction SilentlyContinue
         $pf86 = Join-Path $r 'ProgramFiles-x86'
         $steam = if ($case.via -eq 'fallback') { Join-Path $pf86 'Steam' } else { Join-Path $r 'Registered\Steam' }
-        $lib = @{ steam = $steam; lib1 = (Join-Path $r 'Games\SteamLibrary'); lib2 = (Join-Path $r 'Disk 2\Steam Library') }
+        $lib = @{ steam = $steam; lib1 = (Join-Path $r $(if ($case.utf8lib) { "Spill $letters\SteamLibrary" } else { 'Games\SteamLibrary' })); lib2 = (Join-Path $r 'Disk 2\Steam Library') }
         foreach ($d in $lib.Values) { New-Item -ItemType Directory -Force (Join-Path $d 'steamapps') | Out-Null }
         if ($case.vdf) {
             # One entry per library, backslashes doubled as Steam writes them.
@@ -445,11 +475,11 @@ foreach ($exe in $hosts) {
                 "`t`"$i`"`r`n`t{`r`n`t`t`"path`"`t`t`"$($_ -replace '\\', '\\')`"`r`n`t`t`"label`"`t`t`"`"`r`n" +
                 "`t`t`"apps`"`r`n`t`t{`r`n`t`t`t`"228980`"`t`t`"123456`"`r`n`t`t}`r`n`t}`r`n"; $i++
             }
-            [IO.File]::WriteAllText((Join-Path $lib.steam 'steamapps\libraryfolders.vdf'), "`"libraryfolders`"`r`n{`r`n$($entries -join '')}`r`n")
+            [IO.File]::WriteAllText((Join-Path $lib.steam 'steamapps\libraryfolders.vdf'), "`"libraryfolders`"`r`n{`r`n$($entries -join '')}`r`n", $noBom)
         }
         foreach ($a in $case.acfs) {
             $body = if ($a.raw) { "`t`"appid`"`t`t`"1867240`"`r`n" } else { "`t`"appid`"`t`t`"1867240`"`r`n`t`"installdir`"`t`t`"$($a.dir)`"`r`n" }
-            [IO.File]::WriteAllText((Join-Path $lib[$a.in] 'steamapps\appmanifest_1867240.acf'), "`"AppState`"`r`n{`r`n$body}`r`n")
+            [IO.File]::WriteAllText((Join-Path $lib[$a.in] 'steamapps\appmanifest_1867240.acf'), "`"AppState`"`r`n{`r`n$body}`r`n", $noBom)
             if ($a.make) { New-Item -ItemType Directory -Force (Join-Path $lib[$a.in] "steamapps\common\$($a.dir)") | Out-Null }
         }
         if ($case.strayDir) { New-Item -ItemType Directory -Force (Join-Path $lib.lib2 'steamapps\common\WARDOGS') | Out-Null }
@@ -463,9 +493,14 @@ foreach ($exe in $hosts) {
         finally { $ErrorActionPreference = 'Stop' }
 
         $why = @()
+        # The case must really put non-ASCII bytes where the guard reads them.
+        if ($case.utf8) {
+            $bytes = Get-ChildItem $r -Recurse -Include *.vdf, *.acf | ForEach-Object { [IO.File]::ReadAllBytes($_.FullName) }
+            if (-not @($bytes | Where-Object { $_ -gt 127 }).Count) { $why += 'test files hold only ASCII' }
+        }
         $lines = @($out -split '\r?\n' | Where-Object { $_ })
         $got = @($lines | Where-Object { $_.StartsWith('item=') } | ForEach-Object { $_.Substring(5) })
-        $want = @($case.want | ForEach-Object { $t = $_; foreach ($k in $lib.Keys) { $t = $t.Replace("{$k}", $lib[$k]) }; $t })
+        $want = @($case.want | ForEach-Object { $t = $_; foreach ($k in $lib.Keys) { $t = $t.Replace("{$k}", $lib[$k]) }; Show $t })
         if ($code -ne 0) { $why += "exit $code, expected 0" }
         if ($lines -notcontains 'end') { $why += 'the wrapper did not finish' }
         if (($got -join '|') -ne ($want -join '|')) { $why += "got '$($got -join "' '")', expected '$($want -join "' '")'" }
