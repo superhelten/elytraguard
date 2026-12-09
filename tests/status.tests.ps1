@@ -122,6 +122,15 @@ $cases = @(
         want = @('ElytraGuard: NOT OK', 'The guard has not run for 100 minutes', 'checks run every 30 min')
     }
     @{
+        # A manual -AcceptElytraChanges run logs the default interval_min = 5, whatever
+        # the task was installed with; the task's own interval is on the line before.
+        name = 'an accepted line does not change a 30 min interval'
+        log  = { @((Line 25 idle ($idle + @{ interval_min = 30 })), (Line 20 accepted ($idle + @{ interval_min = 5 }))) }
+        exit = 0
+        want = @('ElytraGuard: OK', 'Last check 20 min ago (checks run every 30 min)', "An admin accepted Elytra's current setup")
+        not  = @('has not run', 'NOT OK')
+    }
+    @{
         name = 'a 5 min interval is silent after 20 min'
         log  = { @((Line 25 idle ($idle + @{ interval_min = 5 })), (Line 20 idle ($idle + @{ interval_min = 5 }))) }
         exit = 1
