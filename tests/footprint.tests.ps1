@@ -429,6 +429,55 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] a folder that cannot be locked down does not stop the guard" -ForegroundColor Green }
 
+# A junction as the log or baseline folder is not followed: SYSTEM would write
+# and rotate there, in a folder it did not choose. The log is skipped with a
+# warning and never throws (a throw would change when Elytra is stopped); the
+# baseline throws (Update-Footprint turns that into a warning). Set-Acl and the
+# seal are stand-ins, so nothing outside the temp folder changes.
+$linkWork = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-link-tests-$PID"
+$linkTarget = Join-Path $linkWork 'target'
+$linkLog = Join-Path $linkWork 'loglink'
+$linkBase = Join-Path $linkWork 'baselink'
+$linkLogThrew = $false
+$linkLogWarned = $false
+$linkBaseError = ''
+$linkAclCalls = New-Object System.Collections.Generic.List[string]
+$why = @()
+try {
+    New-Item -ItemType Directory -Force $linkTarget | Out-Null
+    New-Item -ItemType Junction -Path $linkLog -Target $linkTarget | Out-Null
+    New-Item -ItemType Junction -Path $linkBase -Target $linkTarget | Out-Null
+    & {
+        function New-GuardFolderAcl { 'THE-ACL' }
+        function Set-Acl { param($LiteralPath, $AclObject) $linkAclCalls.Add("$LiteralPath") }
+        function Set-Seal { param($Hash) }
+        $LogPath = Join-Path $linkLog 'elytraguard.log'
+        $BaselinePath = Join-Path $linkBase 'elytra-baseline.json'
+        try { $out = @(Write-GuardLog @{ result = 'idle' } 3>&1) }
+        catch { $script:linkLogThrew = $true; $out = @() }
+        $script:linkLogWarned = [bool](@($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }).Count)
+        try { Save-Baseline ([pscustomobject]@{ files = @() }) }
+        catch { $script:linkBaseError = $_.Exception.Message }
+    }
+    $inTarget = @(Get-ChildItem -LiteralPath $linkTarget -Force | ForEach-Object Name)
+    if ($inTarget) { $why += "files were written through the link: $($inTarget -join ', ')" }
+    if ($linkLogThrew) { $why += 'Write-GuardLog threw for a log folder that is a link' }
+    if (-not $linkLogWarned) { $why += 'Write-GuardLog gave no warning for a log folder that is a link' }
+    if ($linkBaseError -notlike '*is a link*') { $why += "Save-Baseline's error is '$linkBaseError', expected it to say the path is a link" }
+    if ($linkAclCalls.Count) { $why += "Set-Acl was called on a link: $(@($linkAclCalls) -join ', ')" }
+}
+finally {
+    # Delete only the links (not recursive), so nothing behind them is touched.
+    foreach ($l in $linkLog, $linkBase) { if (Test-Path -LiteralPath $l) { [IO.Directory]::Delete($l) } }
+    if (Test-Path -LiteralPath $linkWork) { Remove-Item -LiteralPath $linkWork -Recurse -Force }
+}
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] the guard does not write through a link as its log or baseline folder" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] the guard does not write through a link as its log or baseline folder" -ForegroundColor Green }
+
 # The rules of that ACL, read back from the object (nothing is set on disk).
 # The ACL classes exist on Windows only.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Write-Host "skip [$exe] the folder ACL's rules (Windows only)" -ForegroundColor Yellow }
