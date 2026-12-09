@@ -702,15 +702,21 @@ function Invoke-Guard {
 # calls it at its very end.
 function Invoke-GuardMain {
     $entry = @{ level = 'info' }
+    $done = $false
     try {
         $entry.result = Invoke-Guard $entry
+        $done = $true
         Write-GuardLog $entry
     }
     catch {
+        # Past the run itself: it is the log line that failed, and the result it
+        # would have carried is about to be replaced by 'error'.
+        $ended = if ($done) { "$($entry.result)" }
         $entry.level = 'error'
         $entry.result = 'error'
         # Keep what the run noted before it failed (the missing game folder, say).
         Add-Message $entry $_.Exception.Message
+        if ($ended) { Add-Message $entry "the run ended as '$ended' but its log line could not be written" }
         $name = if ($entry.ContainsKey('service')) { $entry.service } else { $ServiceName }
         try { $entry.service_state = [string](Get-Service -Name $name -ErrorAction Stop).Status } catch { }
         try { Write-GuardLog $entry } catch { }

@@ -464,6 +464,72 @@ foreach ($exe in $hosts) {
     }
 }
 
+# A run that decided and acted, but whose log line cannot be written, is an
+# error (exit 1) whose trace must still say what the run did. A wrapper
+# dot-sources the guard, answers Invoke-Guard with 'stopped' (no service is
+# touched) and makes Write-GuardLogFile throw: always, or only the first time
+# (-Once; the second call is the guard's own, so the line is written). The event
+# log stand-ins note what they were given in a file, as the run ends by exit.
+$failWrapper = Join-Path $work 'logfail-wrapper.ps1'
+Set-Content $failWrapper @'
+param($Guard, $Log, $Notes, [switch]$Once)
+$ErrorActionPreference = 'Stop'
+. $Guard
+$LogPath = $Log
+$global:writes = 0
+$realLogFile = ${function:Write-GuardLogFile}
+function Invoke-Guard { param($Entry) 'stopped' }
+function Write-GuardLogFile {
+    param($Entry)
+    $global:writes++
+    if (-not $Once -or $global:writes -eq 1) { throw 'disk full' }
+    & $realLogFile $Entry
+}
+function Test-GuardEventSource { $true }
+function Write-GuardEventEntry { param([string]$Type, [int]$Id, [string]$Message) Add-Content $Notes "$Type|$Id|$Message" }
+foreach ($n in 'Invoke-Guard', 'Write-GuardLogFile', 'Test-GuardEventSource', 'Write-GuardEventEntry') {
+    if ((Get-Command $n).CommandType -ne 'Function') { throw "$n is not the stand-in" }
+}
+Invoke-GuardMain
+'end'
+'@
+$failCases = @(
+    @{ name = 'a log line that cannot be written says the run ended as stopped'; once = $false; lines = 0 }
+    @{ name = 'a log line that fails once is written the second time, with the same message'; once = $true; lines = 1 }
+)
+foreach ($exe in $hosts) {
+    foreach ($case in $failCases) {
+        $log = Join-Path $work 'logfail.log'
+        $notes = Join-Path $work 'logfail-notes.txt'
+        Remove-Item $log, $notes -Force -ErrorAction SilentlyContinue
+        $extra = @()
+        if ($case.once) { $extra += '-Once' }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $failWrapper -Guard $guard -Log $log -Notes $notes @extra 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = 'Stop' }
+        $why = @()
+        if ($code -ne 1) { $why += "exit $code, expected 1" }
+        # Exiting from Invoke-GuardMain ends the wrapper before it says 'end'.
+        if ($out -match '(?m)^end\s*$') { $why += 'the run did not exit' }
+        $events = @(if (Test-Path $notes) { Get-Content $notes })
+        if ($events.Count -ne 1) { $why += "$($events.Count) events, expected 1" }
+        elseif ($events[0] -notlike 'Error|1002|error: *disk full*' -or $events[0] -notlike "*ended as 'stopped'*") { $why += "event '$($events[0])' lacks the failure or the text: ended as 'stopped'" }
+        $lines = @(if (Test-Path $log) { Get-Content $log | ConvertFrom-Json })
+        if ($lines.Count -ne $case.lines) { $why += "$($lines.Count) log lines, expected $($case.lines)" }
+        elseif ($lines.Count -eq 1 -and ($lines[0].result -ne 'error' -or "$($lines[0].message)" -notlike "*disk full*ended as 'stopped'*")) { $why += "log line '$($lines[0] | ConvertTo-Json -Compress)'" }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL [$exe] log failure: $($case.name)" -ForegroundColor Red
+            $why | ForEach-Object { Write-Host "     $_" }
+            if ($out.Trim()) { Write-Host ($out -replace '(?m)^', '     | ') }
+        }
+        else { Write-Host "pass [$exe] log failure: $($case.name)" -ForegroundColor Green }
+    }
+}
+
 # Steam discovery (elytraguard.ps1: Get-SteamLibraries, Get-WardogsDir). Each
 # case runs in its own process under both hosts: a wrapper dot-sources the
 # guard (which defines the functions and runs nothing) and calls one of them.
