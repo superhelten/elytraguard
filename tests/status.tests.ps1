@@ -525,6 +525,30 @@ $taskCases = @(
         not  = @('exited with code')
     }
     @{
+        # The task ran but the log is not there: "Is ElytraGuard installed?" would be false.
+        name = 'a task that ran with no log is not called uninstalled'
+        result = 0; lastRun = $twoDaysAgo.ToString('s'); noLog = $true
+        want = @('ElytraGuard: NOT OK', 'The task has run, but there is no log at')
+        not  = @('Is ElytraGuard installed?', 'has not run yet')
+    }
+    @{
+        name = 'a task that ran with an empty log is not called "not run"'
+        result = 0; lastRun = $twoDaysAgo.ToString('s'); emptyLog = $true
+        want = @('ElytraGuard: NOT OK', 'The log is empty, although the task has run')
+        not  = @('the guard has not run yet')
+    }
+    @{
+        name = 'a task that runs now with an empty log says it is running'
+        result = 267009; lastRun = $twoDaysAgo.ToString('s'); emptyLog = $true
+        want = @('The log is empty; the task is running now')
+        not  = @('the guard has not run yet')
+    }
+    @{
+        name = 'a task that never ran with no log is still reported as not installed'
+        result = 267011; lastRun = $never; noLog = $true
+        want = @('ElytraGuard: NOT OK', 'No log at', 'Is ElytraGuard installed?')
+    }
+    @{
         name = 'an unknown result code is still shown as a code'
         result = 1; lastRun = $twoDaysAgo.ToString('s')
         want = @('ElytraGuard: OK', "last run $($twoDaysAgo.ToString('MM-dd HH:mm')), exited with code 1")
@@ -535,7 +559,8 @@ foreach ($exe in $hosts) {
         $dir = Join-Path $work "task-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
         New-Item -ItemType Directory -Force "$dir\pf", "$dir\pd" | Out-Null
         $log = Join-Path $dir 'elytraguard.log'
-        Write-TestLog $log @(Line 0.5 idle $idle)
+        if ($case.emptyLog) { Set-Content -LiteralPath $log -Value '' }
+        elseif (-not $case.noLog) { Write-TestLog $log @(Line 0.5 idle $idle) }
         $scenario = @{
             script = $status; params = @{ LogPath = $log; ServiceName = $noService }; programFiles = "$dir\pf"; programData = "$dir\pd"
             task = 'ready'; taskResult = $case.result; lastRun = $case.lastRun; keyPath = 'HKCU:\Software\ElytraGuardTests\unused'
