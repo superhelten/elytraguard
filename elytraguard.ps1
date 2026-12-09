@@ -117,7 +117,7 @@ function Get-SteamLibraries {
     $libs = @($steam)
     $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
     if (Test-Path $vdf) {
-        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) {
+        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) {
             $libs += $m.Groups[1].Value -replace '\\\\', '\'
         }
     }
@@ -128,7 +128,7 @@ function Get-WardogsDir {
     foreach ($lib in Get-SteamLibraries) {
         $acf = Join-Path $lib "steamapps\appmanifest_$WardogsAppId.acf"
         if (Test-Path $acf) {
-            $m = [regex]::Match((Get-Content $acf -Raw), '"installdir"\s+"([^"]+)"')
+            $m = [regex]::Match((Get-Content $acf -Raw -Encoding UTF8), '"installdir"\s+"([^"]+)"')
             if ($m.Success) {
                 $dir = Join-Path $lib ("steamapps\common\" + $m.Groups[1].Value)
                 if (Test-Path $dir) { return $dir }
