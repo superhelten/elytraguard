@@ -71,6 +71,12 @@ function Copy-Item {
     # The scripts pass their own paths as -LiteralPath: keep them literal here too.
     if ($LiteralPath) { $Path = $LiteralPath }
     Add-Call 'Copy-Item' @($Path, $Destination)
+    # linkAfterCopy (optional, a folder): the log folder becomes a junction to it
+    # during the copy, i.e. after the first check and before the second.
+    $logLink = Join-Path $env:ProgramData 'ElytraGuard'
+    if ($global:EGT.PSObject.Properties['linkAfterCopy'] -and -not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $logLink)) {
+        New-Item -ItemType Junction -Path $logLink -Target $global:EGT.linkAfterCopy | Out-Null
+    }
     Microsoft.PowerShell.Management\Copy-Item -LiteralPath $Path -Destination $Destination -Force:$Force
 }
 # Set-Acl notes the path and the owner of the ACL it was given ('none' when the

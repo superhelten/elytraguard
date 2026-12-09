@@ -49,20 +49,30 @@ $LogDir = Join-Path $env:ProgramData 'ElytraGuard'
 # would also make Set-Acl below change the ACL of its target. So refuse such a
 # folder before anything is changed; the user has to remove it first. The check
 # runs again right before Set-Acl, as a user can make the folder in between
-# (while the task stops and the files are copied).
-function Assert-LogDirSafe {
+# (while the task stops and the files are copied). That second check comes too
+# late to leave the machine untouched: the new files are already in place, so
+# -AfterCopy makes the message say that the install stopped halfway.
+function Assert-LogDirSafe([switch]$AfterCopy) {
     if (-not (Test-Path -LiteralPath $LogDir)) { return }
     $existing = Get-Item -LiteralPath $LogDir -Force
     $owner = (Get-Acl -LiteralPath $LogDir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $problem = $null
     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw "Refusing to install: $LogDir is a link (reparse point), not a plain folder. Remove it and run the installer again."
+        $problem = "$LogDir is a link (reparse point), not a plain folder. Remove it and run the installer again."
     }
-    # The installing admin may own a folder made in this run (Windows can set the
-    # creator as default owner instead of Administrators); that is not a threat.
-    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    if ($owner -notin 'S-1-5-32-544', 'S-1-5-18', $me) {
-        throw "Refusing to install: $LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
+    else {
+        # The installing admin may own a folder made in this run (Windows can set the
+        # creator as default owner instead of Administrators); that is not a threat.
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if ($owner -notin 'S-1-5-32-544', 'S-1-5-18', $me) {
+            $problem = "$LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
+        }
     }
+    if (-not $problem) { return }
+    if ($AfterCopy) {
+        throw "Install stopped halfway: the new files are in $BinDir, but the task was not (re)registered and the log folder was not locked down. $problem"
+    }
+    throw "Refusing to install: $problem"
 }
 Assert-LogDirSafe
 
@@ -96,7 +106,7 @@ foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item -LiteralPath (Join-P
 # Log folder: SYSTEM and Administrators write, Users read (so a log shipper
 # running as the user can read it).
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-Assert-LogDirSafe
+Assert-LogDirSafe -AfterCopy
 $acl = New-Object System.Security.AccessControl.DirectorySecurity
 $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
 $acl.SetAccessRuleProtection($true, $false)
