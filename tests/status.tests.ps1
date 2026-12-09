@@ -131,6 +131,24 @@ $cases = @(
         not  = @('has not run', 'NOT OK')
     }
     @{
+        # A failed manual -AcceptElytraChanges run ends as an 'error' line; the guard
+        # leaves interval_min out of it, so the interval comes from the idle line before.
+        name = 'a manual error line without interval_min keeps a 30 min interval'
+        log  = { @((Line 25 idle ($idle + @{ interval_min = 30 })), (Line 20 error @{ level = 'error'; message = 'Elytra setup was not recorded'; service_state = 'Running' })) }
+        exit = 1
+        want = @('1 error in the last 90 minutes', 'Last check 20 min ago (checks run every 30 min)', 'Elytra setup was not recorded')
+        not  = @('has not run')
+    }
+    @{
+        # Old guards logged interval_min = 5 on an 'accepted' line, and a line with a
+        # bad value is skipped too: the last good value (30) wins.
+        name = 'lines without a usable interval_min are skipped'
+        log  = { @((Line 30 idle ($idle + @{ interval_min = 30 })), (Line 25 idle ($idle + @{ interval_min = 'soon' })), (Line 20 accepted ($idle + @{ interval_min = 5 }))) }
+        exit = 0
+        want = @('ElytraGuard: OK', 'Last check 20 min ago (checks run every 30 min)')
+        not  = @('has not run', 'NOT OK')
+    }
+    @{
         name = 'a 5 min interval is silent after 20 min'
         log  = { @((Line 25 idle ($idle + @{ interval_min = 5 })), (Line 20 idle ($idle + @{ interval_min = 5 }))) }
         exit = 1

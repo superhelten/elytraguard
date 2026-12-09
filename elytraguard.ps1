@@ -146,7 +146,9 @@ function Write-GuardLog {
     }
     $Entry['time'] = (Get-Date).ToUniversalTime().ToString('o')
     $Entry['version'] = '1.2.6'
-    $Entry['interval_min'] = $IntervalMinutes
+    # A manual -AcceptElytraChanges run says nothing about how often the task
+    # starts the guard (it would log the default), and status.ps1 reads this field.
+    if (-not $AcceptElytraChanges) { $Entry['interval_min'] = $IntervalMinutes }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Entry | ConvertTo-Json -Compress) + "`r`n")
     # Share read/write/delete: Add-Content fails while a log shipper (e.g. a
     # Docker bind mount) has the file open.
