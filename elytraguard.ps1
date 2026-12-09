@@ -130,6 +130,8 @@ function New-GuardFolder {
     if (Test-GuardLink $Path) { throw "$Path is a link (reparse point), not a plain folder; the guard does not write through it." }
     if (Test-Path -LiteralPath $Path) { return }
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
+    # A user may have made a link there since the check above; Set-Acl would follow it.
+    if (Test-GuardLink $Path) { throw "$Path is a link (reparse point), not a plain folder; the guard does not write through it." }
     # A folder that could not be locked down (the owner can only be set from an
     # elevated process) must not stop the guard: the log line and the stop
     # matter more. It keeps the inherited rights and says so: in the log line
@@ -154,7 +156,14 @@ function Write-GuardLog {
         Write-Warning "Log not written: $(Split-Path $LogPath) is a link (reparse point), not a plain folder."
         return
     }
-    New-GuardFolder (Split-Path $LogPath) $Entry
+    # New-GuardFolder throws for a link made since the check above: skip then too.
+    try { New-GuardFolder (Split-Path $LogPath) $Entry }
+    catch {
+        # Only the link case skips the log; any other failure throws as before.
+        if ($_.Exception.Message -notlike '*is a link (reparse point)*') { throw }
+        Write-Warning "Log not written: $($_.Exception.Message)"
+        return
+    }
     if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) {
         # A log shipper may hold the file open; rotate next time instead.
         try { Move-Item $LogPath "$LogPath.1" -Force } catch { }

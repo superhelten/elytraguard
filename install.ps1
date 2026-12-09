@@ -47,17 +47,24 @@ $LogDir = Join-Path $env:ProgramData 'ElytraGuard'
 # A normal user can make C:\ProgramData\ElytraGuard before the install, and
 # then stays its owner and can redirect what SYSTEM writes there. A junction
 # would also make Set-Acl below change the ACL of its target. So refuse such a
-# folder before anything is changed; the user has to remove it first.
-if (Test-Path $LogDir) {
+# folder before anything is changed; the user has to remove it first. The check
+# runs again right before Set-Acl, as a user can make the folder in between
+# (while the task stops and the files are copied).
+function Assert-LogDirSafe {
+    if (-not (Test-Path $LogDir)) { return }
     $existing = Get-Item -LiteralPath $LogDir -Force
     $owner = (Get-Acl -LiteralPath $LogDir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "Refusing to install: $LogDir is a link (reparse point), not a plain folder. Remove it and run the installer again."
     }
-    if ($owner -notin 'S-1-5-32-544', 'S-1-5-18') {
+    # The installing admin may own a folder made in this run (Windows can set the
+    # creator as default owner instead of Administrators); that is not a threat.
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($owner -notin 'S-1-5-32-544', 'S-1-5-18', $me) {
         throw "Refusing to install: $LogDir is owned by $owner, not by Administrators or SYSTEM. Remove it and run the installer again."
     }
 }
+Assert-LogDirSafe
 
 # A run that finds the game open waits for it, for hours if need be, and
 # -MultipleInstances IgnoreNew below makes a new start a no-op while it runs. So
@@ -89,6 +96,7 @@ foreach ($f in 'elytraguard.ps1', 'status.ps1') { Copy-Item (Join-Path $PSScript
 # Log folder: SYSTEM and Administrators write, Users read (so a log shipper
 # running as the user can read it).
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+Assert-LogDirSafe
 $acl = New-Object System.Security.AccessControl.DirectorySecurity
 $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
 $acl.SetAccessRuleProtection($true, $false)
@@ -101,7 +109,7 @@ foreach ($rule in @(
     $sid = New-Object System.Security.Principal.SecurityIdentifier($rule[0].TrimStart('*'))
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rule[1], $inherit, 'None', 'Allow')))
 }
-Set-Acl -Path $LogDir -AclObject $acl
+Set-Acl -LiteralPath $LogDir -AclObject $acl
 
 $script = Join-Path $BinDir 'elytraguard.ps1'
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
