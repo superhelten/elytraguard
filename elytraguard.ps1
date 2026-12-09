@@ -486,7 +486,11 @@ function Invoke-Guard {
         if ($AcceptElytraChanges) { throw "Elytra's setup was not recorded: $($_.Exception.Message)" }
     }
     if (-not $svc) {
-        if ($AcceptElytraChanges) { return 'accepted' }
+        if ($AcceptElytraChanges) {
+            # Nothing to record; say so instead of ending without a word.
+            Write-Host $(if ($Entry['footprint'] -eq 'accepted') { "Elytra is not installed; its old record was removed: $BaselinePath" } else { 'Elytra is not installed, so there is nothing to record.' })
+            return 'accepted'
+        }
         return 'no_service'
     }
     $Entry.service = $svc.Name

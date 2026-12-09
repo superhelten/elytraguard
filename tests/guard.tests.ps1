@@ -538,9 +538,11 @@ if ($Accept) { $more.AcceptElytraChanges = $true }
 if ($failing -notcontains 'nodir') { $more.GameDir = $Dir }
 . $Guard -LogPath $Log -BaselinePath $Base -StateKey $Key @more
 $service = [pscustomobject]@{ Name = 'Elytra.Test'; State = 'Running'; ProcessId = 4242 }
-function Get-ElytraService { if ($failing -contains 'lookup') { throw 'service lookup failed' }; $service }
+# nosvc: Elytra is not installed.
+function Get-ElytraService { if ($failing -contains 'lookup') { throw 'service lookup failed' }; if ($failing -contains 'nosvc') { return $null }; $service }
 # The footprint check has its own tests; here it must not read the machine.
-function Update-Footprint { param($Entry, $Svc) }
+# forgot: accepting has just removed the record of an Elytra that is gone.
+function Update-Footprint { param($Entry, $Svc) if ($failing -contains 'forgot') { $Entry.footprint = 'accepted' } }
 # nodate: the start time cannot be read. noproc: the service's process is not listed.
 function Get-CimInstance {
     param($ClassName)
@@ -621,6 +623,17 @@ $mainCases = @(
         message = 'WARDOGS install folder not found; using known process names only; Access is denied'
         calls = 'stop Elytra.Test force=True nowait=True', 'get Elytra.Test'
         out = @{ service = 'Elytra.Test'; service_state = 'Running' }
+    }
+    @{
+        # Accepting with no Elytra records nothing; it must say so.
+        name = 'accept: without Elytra it says there is nothing to record'
+        fail = 'nosvc'; accept = $true; exit = 0; end = $true; result = 'accepted'; level = 'info'
+        calls = @(); inOutput = 'Elytra is not installed, so there is nothing to record'; absent = 'service'
+    }
+    @{
+        name = 'accept: without Elytra it says the old record was removed'
+        fail = 'nosvc,forgot'; accept = $true; exit = 0; end = $true; result = 'accepted'; level = 'info'
+        calls = @(); inOutput = 'Elytra is not installed; its old record was removed'; absent = 'service'
     }
     @{
         name = 'error: before a service is found the configured name is used'
