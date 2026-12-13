@@ -324,11 +324,12 @@ $cases = @(
     @{
         # The last 4 checks may straddle the rotation; the last check is the newest line of the new log.
         name = 'Elytra lingers across a rotation'
-        log1 = { @((Line 16 grace $waiting), (Line 11 grace $waiting)) }
-        log  = { @((Line 6 grace $waiting), (Line 1 grace $waiting)) }
+        # Grace lines without uptime_min: with uptime_min they are a planned wait and do not count.
+        log1 = { @((Line 16 grace @{ service_state = 'Running'; game_running = $false }), (Line 11 grace @{ service_state = 'Running'; game_running = $false })) }
+        log  = { @((Line 6 grace @{ service_state = 'Running'; game_running = $false }), (Line 1 grace @{ service_state = 'Running'; game_running = $false })) }
         exit = 1
         want = @('ElytraGuard: NOT OK', 'Elytra has kept running without WARDOGS for the last 4 checks',
-                 'Last check 1 min ago', 'Elytra started recently, waiting (4 checks)')
+                 'Last check 1 min ago', 'the guard could not read when it started; left alone (4 checks)')
     }
     @{
         name = 'Elytra not installed'
