@@ -754,6 +754,14 @@ $taskCases = @(
         want = @('ElytraGuard: OK', "last run $($twoDaysAgo.ToString('MM-dd HH:mm')), exited with code 1")
     }
     @{
+        # LastRunTime 1999 means the task never ran, yet it has a result code: say that
+        # without a date, and not "has not run yet", which would hide the failure.
+        name = 'a task that never ran but has an error code shows the code'
+        result = 1; lastRun = $never
+        want = @('ElytraGuard: OK', 'Scheduled task: Ready, last run exited with code 1')
+        not  = @('has not run yet', '1999', 'NOT OK')
+    }
+    @{
         # A code fault (NamedParameterNotFound, InvalidArgument) has an id that ends in
         # NotFound, but it says nothing about the task: it is not "was not found".
         name = 'a task lookup that fails with NamedParameterNotFound is not "was not found"'
