@@ -38,17 +38,18 @@ The setup program isn't code-signed, so SmartScreen may say *Windows
 protected your PC*. Choose **More info**, then **Run anyway**.
 
 To check the download before running it, paste this into PowerShell. It
-compares the file with `SHA256SUMS.txt` from the release and prints `OK` or
-`MISMATCH`. It catches a damaged download or a copy from somewhere else; it
-can't help if the GitHub release itself were tampered with. For the zip,
-change the file name on the first line.
+looks for the file's hash in `SHA256SUMS.txt` from the release and prints `OK`
+or `NOT LISTED`. The file name doesn't matter, so a download that Windows
+renamed to `elytraguard-setup (1).exe` still checks out. It catches a damaged
+download or a copy from somewhere else; it can't help if the GitHub release
+itself were tampered with. For the zip, change the file name on the first line.
 
 ```powershell
 $file = "$HOME\Downloads\elytraguard-setup.exe"
 $sums = "$env:TEMP\elytraguard-SHA256SUMS.txt"
 Invoke-WebRequest https://github.com/superhelten/elytraguard/releases/latest/download/SHA256SUMS.txt -OutFile $sums -UseBasicParsing
-$line = Select-String -Path $sums -SimpleMatch "  $(Split-Path $file -Leaf)" | Select-Object -First 1
-if ($line -and $line.Line.Split(' ')[0] -eq (Get-FileHash $file -Algorithm SHA256).Hash) { 'OK' } else { 'MISMATCH: do not run this file' }
+$hash = (Get-FileHash $file -Algorithm SHA256).Hash
+if (Select-String -Path $sums -Pattern "^$hash\s") { 'OK' } else { 'NOT LISTED in SHA256SUMS.txt: do not run this file (if you only renamed it, the hash would still match, so it is a different file)' }
 ```
 
 Setup only unpacks the scripts and runs the same `install.ps1` as the zip
