@@ -256,7 +256,13 @@ if ($last) {
         $problems += "The log could not be rotated ($reason); it will keep growing until the file is released."
     }
 
-    $lingering = @($lines | Select-Object -Last 4 | Where-Object { $_.service_state -eq 'Running' -and $_.game_running -eq $false })
+    # A grace line with uptime_min is the planned wait (uptime under GraceMinutes;
+    # the guard stops Elytra when it is over), so a short interval or a long grace
+    # period makes several in a row. Without uptime_min the guard never stops it.
+    $lingering = @($lines | Select-Object -Last 4 | Where-Object {
+            $_.service_state -eq 'Running' -and $_.game_running -eq $false -and
+            -not ($_.result -eq 'grace' -and $_.PSObject.Properties['uptime_min'])
+        })
     if ($lingering.Count -ge 4) { $problems += 'Elytra has kept running without WARDOGS for the last 4 checks.' }
 }
 

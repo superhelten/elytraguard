@@ -73,12 +73,46 @@ $cases = @(
         want = @('WARDOGS closed, Elytra stopped by ElytraGuard 47 s later')
     }
     @{
-        name = 'Elytra lingers'
+        # grace with uptime_min is the planned wait (uptime under GraceMinutes); the
+        # guard stops Elytra when it is over. A short interval or a long grace period
+        # makes four of them in a row, which is not Elytra lingering.
+        name = 'four grace waits with uptime_min are not lingering'
         log  = { @((Line 16 grace $waiting), (Line 11 grace $waiting), (Line 6 grace $waiting), (Line 1 grace $waiting)) }
+        exit = 0
+        want = @('ElytraGuard: OK', 'Elytra anti-cheat is running right now', 'Elytra started recently, waiting (4 checks)')
+        not  = @('NOT OK', 'kept running', "'Running'")
+    }
+    @{
+        # No uptime_min: the guard could not read when the service started and never
+        # stops Elytra, so four of these are Elytra lingering.
+        name = 'Elytra lingers'
+        log  = { @((Line 16 grace @{ service_state = 'Running'; game_running = $false }), (Line 11 grace @{ service_state = 'Running'; game_running = $false }),
+                   (Line 6 grace @{ service_state = 'Running'; game_running = $false }), (Line 1 grace @{ service_state = 'Running'; game_running = $false })) }
         exit = 1
         want = @('ElytraGuard: NOT OK', 'Elytra has kept running without WARDOGS for the last 4 checks',
-                 'Elytra anti-cheat is running right now', 'Elytra started recently, waiting (4 checks)')
+                 'Elytra anti-cheat is running right now', 'the guard could not read when it started; left alone (4 checks)')
         not  = @("'Running'")
+    }
+    @{
+        # An error line with Elytra running and no game is not a planned wait: it counts.
+        name = 'error lines with Elytra running and no game count as lingering'
+        log  = { @((Line 16 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false }),
+                   (Line 11 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false }),
+                   (Line 6 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false }),
+                   (Line 1 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false })) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', 'Elytra has kept running without WARDOGS for the last 4 checks')
+    }
+    @{
+        # Planned waits do not count, but they do not hide a line that does.
+        name = 'a planned wait among lingering lines does not complete the four'
+        log  = { @((Line 16 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false }),
+                   (Line 11 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false }),
+                   (Line 6 error @{ level = 'error'; message = 'boom'; service_state = 'Running'; game_running = $false }),
+                   (Line 1 grace $waiting)) }
+        exit = 1
+        want = @('ElytraGuard: NOT OK', '3 errors in the last hour')
+        not  = @('kept running')
     }
     @{
         # No uptime_min: the guard could not read when the service started and
