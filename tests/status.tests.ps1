@@ -57,6 +57,9 @@ $aTilde = [string][char]0xC3
 $guardCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\ElytraGuard\elytraguard.ps1"'
 $acceptCmd = "$guardCmd -AcceptElytraChanges"
 $dryRunCmd = "$guardCmd -DryRun"
+# What a failing run needs: a normal run prints nothing and a non-admin cannot write
+# the log; a dry run logs its result but waits while WARDOGS is open.
+$dryRunNext = "Next: from an admin prompt, with WARDOGS closed, run: $dryRunCmd (it stops nothing and writes its result to the log, not to the screen), then run status.ps1 again."
 
 $cases = @(
     @{
@@ -627,11 +630,53 @@ $cases = @(
         want = @('Next: close the program that holds ', 'elytraguard.log.1 open (a log shipper, backup tool or viewer)')
     }
     @{
-        name = 'next step: lingering names the service to stop and where to look'
+        # No Stop-Service advice: a grace line without uptime_min is the guard's
+        # deliberate leave-alone case, and a plain Stop-Service can hang (the guard
+        # uses -NoWait).
+        name = 'next step: lingering says where to look and does not advise Stop-Service'
         log  = { @((Line 16 grace @{ service_state = 'Running'; game_running = $false }), (Line 11 grace @{ service_state = 'Running'; game_running = $false }),
                    (Line 6 grace @{ service_state = 'Running'; game_running = $false }), (Line 1 grace @{ service_state = 'Running'; game_running = $false })) }
         exit = 1
-        want = @('last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath "', '" -Tail 8', 'Stop-Service -Name Elytra.Service')
+        want = @('last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath "', '" -Tail 8 (a grace line without uptime_min is the guard''s planned leave-alone case', 'README, How it works, step 3)')
+        not  = @('Stop-Service', 'admin prompt')
+    }
+    @{
+        # The guard logs result 'accepted' with footprint 'accepted' when -AcceptElytraChanges
+        # recorded the setup. Warnings before it stay in the window, but accepting again does nothing.
+        name = 'next step: no accept advice once an accept is newer than the last changed warning'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = "Elytra changed: start type 'Manual' -> 'Auto'" })),
+                   (Line 20 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = "Elytra changed: start type 'Manual' -> 'Auto'" })),
+                   (Line 10 accepted ($idle + @{ footprint = 'accepted' })), (Line 1 idle ($idle + @{ footprint = 'same' }))) }
+        exit = 1
+        want = @('2 warnings in the last hour.', 'Next: an admin accepted Elytra''s setup at ', ', after the last of these warnings; they leave this list once they are more than an hour old. See the details with: Get-Content -LiteralPath "')
+        not  = @('-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: an accept newer than an unverified warning ends the accept advice too'
+        log  = { @((Line 20 idle ($idle + @{ footprint = 'unverified'; level = 'warn'; message = "The record of Elytra's setup has no seal from ElytraGuard; check Elytra, then run -AcceptElytraChanges" })),
+                   (Line 10 accepted ($idle + @{ footprint = 'recorded' })), (Line 1 idle ($idle + @{ footprint = 'same' }))) }
+        exit = 1
+        want = @('Next: an admin accepted Elytra''s setup at ')
+        not  = @('then accept it', 'admin prompt: ')
+    }
+    @{
+        # A new changed warning after the accept is a new change: accept advice again.
+        name = 'next step: a changed warning newer than the accept brings the accept advice back'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 20 accepted ($idle + @{ footprint = 'accepted' })),
+                   (Line 5 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: second' }))) }
+        exit = 1
+        want = @('Latest: Elytra changed: second Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+        not  = @('an admin accepted')
+    }
+    @{
+        # An accept that recorded nothing (Elytra not installed, no footprint on the line) clears nothing.
+        name = 'next step: an accept that recorded nothing does not end the accept advice'
+        log  = { @((Line 20 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: gone' })),
+                   (Line 10 accepted @{ service = ''; service_state = 'Stopped' }), (Line 5 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: gone' }))) }
+        exit = 1
+        want = @('Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+        not  = @('an admin accepted')
     }
     @{
         name = 'next step: a silent guard says how to check the task'
@@ -662,7 +707,7 @@ $cases = @(
         name = 'next step: a log with nothing readable says how to look and what to rename'
         log  = { @('not json at all', '{"truncated": ') }
         exit = 1
-        want = @('Next: open it with notepad "', 'if it is not the guard''s log, rename it and the guard starts a new one.')
+        want = @('Next: open it with notepad "', 'if it is not the guard''s log, rename it from an admin prompt and the guard starts a new one.')
     }
 )
 
@@ -903,14 +948,16 @@ $taskCases = @(
         want = @('The ElytraGuard task is disabled. Next: enable it from an admin prompt with: Enable-ScheduledTask -TaskName ElytraGuard')
     }
     @{
-        name = 'next step: a task that ran with no log says to run the guard by hand'
+        name = 'next step: a task that ran with no log says to run a dry run from an admin prompt'
         result = 0; lastRun = $twoDaysAgo.ToString('s'); noLog = $true
-        want = @('See Event Viewer > Application, source ElytraGuard. Next: run the guard by hand to see the error: ' + $dryRunCmd)
+        want = @('See Event Viewer > Application, source ElytraGuard. ' + $dryRunNext)
+        not  = @('to see the error')
     }
     @{
-        name = 'next step: a task that ran with an empty log says to run the guard by hand'
+        name = 'next step: a task that ran with an empty log says to run a dry run from an admin prompt'
         result = 0; lastRun = $twoDaysAgo.ToString('s'); emptyLog = $true
-        want = @('Run it by hand to see the error: ' + $dryRunCmd)
+        want = @('Did the guard fail before it wrote a line? ' + $dryRunNext)
+        not  = @('to see the error')
     }
     @{
         name = 'next step: a hung task says how to stop the run'
@@ -918,9 +965,10 @@ $taskCases = @(
         want = @('Next: stop the stuck run from an admin prompt with: Stop-ScheduledTask -TaskName ElytraGuard; the next check starts a new one.')
     }
     @{
-        name = 'next step: a run that wrote no log line says to run the guard by hand'
+        name = 'next step: a run that wrote no log line says to run a dry run from an admin prompt'
         result = 1; lastRunAgo = 10; logAge = 40
-        want = @('Next: run the guard by hand to see the error: ' + $dryRunCmd)
+        want = @('source ElytraGuard. ' + $dryRunNext)
+        not  = @('to see the error')
     }
     @{
         name = 'next step: a Ready task that has not started says how to start it'

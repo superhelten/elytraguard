@@ -16,6 +16,11 @@ param(
 # own PowerShell expands $env:ProgramFiles when they paste it.
 $guardCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\ElytraGuard\elytraguard.ps1"'
 
+# A failing run prints nothing on screen, and without admin rights it cannot write
+# the log. A dry run stops nothing and logs its result (an error line too), but it
+# waits while WARDOGS is open. So: an admin prompt, WARDOGS closed, then look again.
+$dryRunNext = "Next: from an admin prompt, with WARDOGS closed, run: $guardCmd -DryRun (it stops nothing and writes its result to the log, not to the screen), then run status.ps1 again."
+
 # What a logged result means, for one run or a stretch of identical runs.
 function Get-Description($entry) {
     $text = switch ($entry.result) {
@@ -144,7 +149,7 @@ catch {
 if (-not (Test-Path -LiteralPath $LogPath)) {
     # A task that has run, or runs now, did not fail to be installed: say so.
     $problems += if ($running) { "No log at $LogPath yet: the task is running now and has not written one. Check again shortly. Next: run status.ps1 again in a minute." }
-        elseif ($ran) { "The task has run, but there is no log at $LogPath. See Event Viewer > Application, source ElytraGuard. Next: run the guard by hand to see the error: $guardCmd -DryRun" }
+        elseif ($ran) { "The task has run, but there is no log at $LogPath. See Event Viewer > Application, source ElytraGuard. $dryRunNext" }
         else { "No log at $LogPath. Is ElytraGuard installed? Next: install it from an admin prompt: powershell -ExecutionPolicy Bypass -File .\install.ps1 (in the folder you extracted the zip to)." }
 }
 else {
@@ -162,7 +167,7 @@ else {
     # An unreadable log is a problem, never an empty one.
     $problems += $unreadable
     $older = if ($rawFiles.Count -gt 1 -and $rawFiles[1].Count) { $rawFiles[1] }
-    $lookAt = " Next: open it with notepad `"$LogPath`" to see why; if it is not the guard's log, rename it and the guard starts a new one."
+    $lookAt = " Next: open it with notepad `"$LogPath`" to see why; if it is not the guard's log, rename it from an admin prompt and the guard starts a new one."
     if (-not $lines -and -not $unreadable -and $rawFiles -and ($rawFiles[0].Count -or $older)) {
         # Each file gets its own count: the lines of <log>.1 are not the log's.
         # Only the tail was read: say so, rather than give its size as the file's.
@@ -177,7 +182,7 @@ else {
     }
     elseif (-not $lines -and -not $unreadable) {
         $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet. Next: run status.ps1 again in a minute.' }
-            elseif ($ran) { "The log is empty, although the task has run. Did the guard fail before it wrote a line? Run it by hand to see the error: $guardCmd -DryRun" }
+            elseif ($ran) { "The log is empty, although the task has run. Did the guard fail before it wrote a line? $dryRunNext" }
             else { "The log is empty; the guard has not run yet. Next: from an admin prompt run Start-ScheduledTask -TaskName $TaskName (install.ps1 if there is no such task)." }
     }
 }
@@ -220,7 +225,7 @@ if ($last) {
                 else { "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung. $unstick" }
             }
             elseif ($ran -and -not $running -and $lastRun -gt $last.when) {
-                "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard. Next: run the guard by hand to see the error: $guardCmd -DryRun"
+                "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard. $dryRunNext"
             }
             elseif ($ran -and $running) {
                 # Started within the silent limit: the earlier runs were the silent ones.
@@ -251,7 +256,17 @@ if ($last) {
         # the guard repeats them on every run until then. Any other warning or
         # error is explained in the log line.
         $acceptable = @($recent | Where-Object { $_.level -in 'warn', 'error' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'changed', 'unverified' })
-        $next = if ($acceptable) { "Next: check what changed in Elytra, then accept it from an admin prompt: $guardCmd -AcceptElytraChanges" }
+        # An accept that recorded the setup (the guard logs result 'accepted' with
+        # footprint 'accepted', or 'recorded' when no record was left) ends it: the
+        # warnings before it stay in the window, but accepting again would do nothing.
+        $acceptedAfter = @()
+        if ($acceptable) {
+            $newest = $acceptable[-1].when
+            $acceptedAfter = @($recent | Where-Object { $_.result -eq 'accepted' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'accepted', 'recorded' -and $_.when -gt $newest })
+        }
+        $leaves = if ($window -eq 60) { 'an hour' } else { "$window minutes" }
+        $next = if ($acceptable -and -not $acceptedAfter) { "Next: check what changed in Elytra, then accept it from an admin prompt: $guardCmd -AcceptElytraChanges" }
+            elseif ($acceptable) { "Next: an admin accepted Elytra's setup at $(Format-When $acceptedAfter[-1].when), after the last of these warnings; they leave this list once they are more than $leaves old. See the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
             else { "Next: see the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
         $problems += "$($counts -join ' and ') in the last $windowText. Latest: $($latest.message) $next"
     }
@@ -276,9 +291,7 @@ if ($last) {
             -not ($_.result -eq 'grace' -and $_.PSObject.Properties['uptime_min'])
         })
     if ($lingering.Count -ge 4) {
-        $logged = $last.PSObject.Properties['service']
-        $svcName = if ($logged -and $logged.Value -is [string] -and $logged.Value.Trim()) { $logged.Value } else { $ServiceName }
-        $problems += "Elytra has kept running without WARDOGS for the last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath `"$LogPath`" -Tail 8; to stop it now, from an admin prompt: Stop-Service -Name $svcName"
+        $problems += "Elytra has kept running without WARDOGS for the last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath `"$LogPath`" -Tail 8 (a grace line without uptime_min is the guard's planned leave-alone case when it cannot read when Elytra started: README, How it works, step 3)"
     }
 }
 
