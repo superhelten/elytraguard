@@ -84,8 +84,10 @@ Either way, the installer:
 - registers the `ElytraGuard` event log source, so warnings and errors reach
   the Application log.
 
-On its first run the guard adds the record of Elytra's setup and a registry
-key. [What ElytraGuard leaves on your PC](#what-elytraguard-leaves-on-your-pc)
+On its first run (the installer starts it) the guard creates `elytraguard.log`.
+If Elytra's service exists, it also adds the record of Elytra's setup and a
+registry key; without the service it adds neither.
+[What ElytraGuard leaves on your PC](#what-elytraguard-leaves-on-your-pc)
 lists everything and how to remove each part.
 
 ## Is it working?
@@ -152,13 +154,19 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -RemoveLogs   # also re
 The uninstall removes the event log source too; events already written stay in
 the Application log. Elytra and WARDOGS are not touched.
 
+Run `uninstall.ps1` by hand only for a zip install. On a setup program install
+it leaves the *Installed apps* entry (and setup's `unins000` files) behind,
+because the script does not touch them: uninstall from *Installed apps*
+instead.
+
 ## What ElytraGuard leaves on your PC
 
 Everything it creates or changes, and how to remove each part. Elytra's own
 service, files and settings are not on this list: ElytraGuard reads them (to
-record them) and never changes them. The only thing it does to the service is
-stop it, with `Stop-Service`. It never deletes, disables or reconfigures it,
-and nothing needs undoing there. To start it again, see the
+record them) and never changes them. The only change it makes to the service
+is to stop it, with `Stop-Service -Force`, which also stops any services that
+depend on Elytra. It never deletes, disables or reconfigures it, and nothing
+needs undoing there. To start it again, see the
 [FAQ](#faq).
 
 | What | Where | `uninstall.ps1` | `uninstall.ps1 -RemoveLogs` |
@@ -168,20 +176,33 @@ and nothing needs undoing there. To start it again, see the
 | Event log source | `ElytraGuard`, under `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application`. Events already written stay in the Application log | removed | removed |
 | Log | `C:\ProgramData\ElytraGuard\elytraguard.log`, and `elytraguard.log.1` after it has rotated | kept | removed |
 | Record of Elytra's setup | `C:\ProgramData\ElytraGuard\elytra-baseline.json` | kept | removed |
+| Unsaved copy of that record | `C:\ProgramData\ElytraGuard\elytra-baseline.json.tmp`: only there while the record is saved, but it can be left behind if a save fails | kept | removed |
 | Seal of that record | value `BaselineSha256` in the registry key `HKLM\SOFTWARE\ElytraGuard` | kept | removed |
 | Setup program only | the `ElytraGuard` entry in *Settings > Apps > Installed apps* | removed when you uninstall from there | same |
 
 By hand, in an admin PowerShell. Remove the record and its seal together:
 if only one of them is left, the guard warns that the record was deleted or
-has no seal, until an admin runs `-AcceptElytraChanges`.
+has no seal, until an admin runs `-AcceptElytraChanges`. The function below
+deletes only the files ElytraGuard made and removes a link as a link: it never
+follows one, which `Remove-Item -Recurse` can do in Windows PowerShell 5.1. A
+folder with anything else in it is left in place, and the last line of the
+function then reports an error.
 
 ```powershell
 Stop-ScheduledTask -TaskName ElytraGuard -ErrorAction SilentlyContinue   # a run that waits for the game
 Unregister-ScheduledTask -TaskName ElytraGuard -Confirm:$false
-Remove-Item "$env:ProgramFiles\ElytraGuard" -Recurse -Force
+function Remove-GuardFolder($Path, $Files) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        foreach ($f in $Files) { Remove-Item -LiteralPath (Join-Path $Path $f) -Force -ErrorAction SilentlyContinue }
+    }
+    [IO.Directory]::Delete($Path)   # a link goes alone; a folder only if it is empty
+}
+Remove-GuardFolder "$env:ProgramFiles\ElytraGuard" 'elytraguard.ps1', 'status.ps1'
 [Diagnostics.EventLog]::DeleteEventSource('ElytraGuard')
 # log, record of Elytra's setup, and its seal (skip these to keep them):
-Remove-Item "$env:ProgramData\ElytraGuard" -Recurse -Force
+Remove-GuardFolder "$env:ProgramData\ElytraGuard" 'elytraguard.log', 'elytraguard.log.1', 'elytra-baseline.json', 'elytra-baseline.json.tmp'
 Remove-Item 'HKLM:\SOFTWARE\ElytraGuard' -Recurse
 ```
 
@@ -204,7 +225,9 @@ Get-Content $log -Tail 1
 
 The result is only in that log line, not on screen. `-GraceMinutes 0` skips the
 10-minute wait for a freshly started service, so Elytra must be running to see
-`would_stop`; otherwise you get `idle`. A dry run is not fully read-only: it
+`would_stop`. If Elytra is not installed you get `no_service`; if it is
+installed but stopped, `idle`; if it is running but the guard cannot read when
+it started, `grace`. A dry run is not fully read-only: it
 still compares Elytra with the record and, as a normal run does, updates the
 record after an ordinary update or writes it the first time. It writes no
 Event Log entries. If WARDOGS is open, it waits until you quit, like a normal
@@ -237,8 +260,9 @@ recognized. Changes to Elytra itself are watched too; see
 
 **The game does not start, or `Elytra.Service` shows `0x00000424`.** `0x00000424` is
 Windows error 1060: the service does not exist. ElytraGuard's code has no way
-to delete, create or change a service; the only call it makes on Elytra's
-service is `Stop-Service`, and only when no process from the WARDOGS folder
+to delete, create or change a service; the only change it makes to Elytra's
+service is `Stop-Service -Force` (it also reads the service, for example with
+`Get-Service`), and only when no process from the WARDOGS folder
 and none of the known game names (`WardogsLauncher-Shipping`,
 `WardogsClient-Win64-Shipping`) is running. It does not start the service,
 repair it or touch game files. Safe steps:
@@ -249,7 +273,10 @@ repair it or touch game files. Safe steps:
    what the guard itself has trouble with.
 2. Start the service by hand, in an admin PowerShell, with the name the guard
    uses: `Start-Service -Name 'Elytra.Service'`. If Windows says there is no
-   such service, the game has to install it again; ElytraGuard cannot.
+   such service, the game has to install it again; ElytraGuard cannot. A
+   service you start this way is stopped again by the guard, at its next run
+   after the grace time (10 minutes by default) has passed, if WARDOGS is not
+   open; step 3 switches the guard off while you test.
    Players report that deleting the Elytra folder and the WARDOGS app data,
    then verifying the game files in Steam, does that; ElytraGuard does none of
    it. Afterwards `status.ps1` can warn that Elytra changed, because the guard
