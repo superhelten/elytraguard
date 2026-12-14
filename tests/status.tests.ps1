@@ -638,7 +638,7 @@ $cases = @(
                    (Line 6 grace @{ service_state = 'Running'; game_running = $false }), (Line 1 grace @{ service_state = 'Running'; game_running = $false })) }
         exit = 1
         want = @('last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath "', '" -Tail 8 (a grace line without uptime_min is the guard''s planned leave-alone case', 'README, How it works, step 3)')
-        not  = @('Stop-Service', 'admin prompt')
+        not  = @('Stop-Service', 'from an admin prompt')
     }
     @{
         # The guard logs result 'accepted' with footprint 'accepted' when -AcceptElytraChanges
