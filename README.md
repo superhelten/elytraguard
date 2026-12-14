@@ -325,9 +325,11 @@ never fire.
 
 The second rule also counts the planned `grace` lines, written while Elytra has
 been up for less than `-GraceMinutes`. That is up to `-GraceMinutes` divided by
-`-IntervalMinutes` lines per start (2 with the defaults). If `-GraceMinutes` is
-more than 3 times `-IntervalMinutes`, raise the threshold above that number, or
-a normal start can fire the rule. `status.ps1` leaves these lines out.
+`-IntervalMinutes` lines per start, rounded up, plus one more when the start is
+a boot (the task also runs at startup, on its own clock): 2 with the defaults,
+3 at boot. If `-GraceMinutes` is more than 2 times `-IntervalMinutes`, a normal
+boot can fire the rule: raise the threshold above that count and widen the
+`[20m]` window to match. `status.ps1` leaves these lines out.
 
 A failed log rotation is logged at level `info`, in the `log_rotate` field, so
 none of these rules catch it. `status.ps1` reports it.
