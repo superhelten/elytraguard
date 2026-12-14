@@ -679,6 +679,51 @@ $cases = @(
         not  = @('an admin accepted')
     }
     @{
+        # The accept text says "after the last of these warnings": untrue when any
+        # warning or error, of any kind, was logged after the accept.
+        name = 'next step: a different warning after the accept gets the generic step'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 20 accepted ($idle + @{ footprint = 'accepted' })),
+                   (Line 5 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' }))) }
+        exit = 1
+        want = @('2 warnings in the last hour.', 'Latest: WARDOGS install folder not found; using known process names only Next: see the details with: Get-Content -LiteralPath "', '" -Tail 5')
+        not  = @('an admin accepted', '-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: an error after the accept gets the generic step'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'unverified'; level = 'warn'; message = 'No seal' })),
+                   (Line 20 accepted ($idle + @{ footprint = 'recorded' })),
+                   (Line 5 idle ($idle + @{ level = 'error'; message = 'Could not stop Elytra' }))) }
+        exit = 1
+        want = @('1 error and 1 warning in the last hour.', 'Latest: Could not stop Elytra Next: see the details with: Get-Content -LiteralPath "')
+        not  = @('an admin accepted', '-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        # Accepting would clear the changed warning, but not the warning logged after it.
+        name = 'next step: a changed warning followed by a different warning gets no accept advice'
+        log  = { @((Line 20 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 5 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' }))) }
+        exit = 1
+        want = @('Latest: WARDOGS install folder not found; using known process names only Next: see the details with: Get-Content -LiteralPath "')
+        not  = @('-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: a changed warning as the latest one after a different warning gives the accept command'
+        log  = { @((Line 20 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' })),
+                   (Line 5 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: second' }))) }
+        exit = 1
+        want = @('Latest: Elytra changed: second Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+    }
+    @{
+        name = 'next step: an accept newer than a changed and a different warning says it was accepted'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 20 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' })),
+                   (Line 10 accepted ($idle + @{ footprint = 'accepted' }))) }
+        exit = 1
+        want = @('Next: an admin accepted Elytra''s setup at ', ', after the last of these warnings;')
+        not  = @('-AcceptElytraChanges', 'then accept it')
+    }
+    @{
         name = 'next step: a silent guard says how to check the task'
         log  = { @((Line 180 idle $idle)) }
         exit = 1

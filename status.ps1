@@ -257,16 +257,14 @@ if ($last) {
         # error is explained in the log line.
         $acceptable = @($recent | Where-Object { $_.level -in 'warn', 'error' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'changed', 'unverified' })
         # An accept that recorded the setup (the guard logs result 'accepted' with
-        # footprint 'accepted', or 'recorded' when no record was left) ends it: the
-        # warnings before it stay in the window, but accepting again would do nothing.
-        $acceptedAfter = @()
-        if ($acceptable) {
-            $newest = $acceptable[-1].when
-            $acceptedAfter = @($recent | Where-Object { $_.result -eq 'accepted' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'accepted', 'recorded' -and $_.when -gt $newest })
-        }
+        # footprint 'accepted', or 'recorded' when no record was left) ends it, but
+        # only when it is newer than the newest warning or error of any kind: a
+        # later one, even an unrelated one, is not covered by the accept.
+        $acceptedAfter = @($recent | Where-Object { $_.result -eq 'accepted' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'accepted', 'recorded' -and $_.when -gt $latest.when })
+        $latestAcceptable = [bool]($latest.PSObject.Properties['footprint'] -and $latest.footprint -in 'changed', 'unverified')
         $leaves = if ($window -eq 60) { 'an hour' } else { "$window minutes" }
-        $next = if ($acceptable -and -not $acceptedAfter) { "Next: check what changed in Elytra, then accept it from an admin prompt: $guardCmd -AcceptElytraChanges" }
-            elseif ($acceptable) { "Next: an admin accepted Elytra's setup at $(Format-When $acceptedAfter[-1].when), after the last of these warnings; they leave this list once they are more than $leaves old. See the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
+        $next = if ($acceptable -and $acceptedAfter) { "Next: an admin accepted Elytra's setup at $(Format-When $acceptedAfter[-1].when), after the last of these warnings; they leave this list once they are more than $leaves old. See the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
+            elseif ($latestAcceptable) { "Next: check what changed in Elytra, then accept it from an admin prompt: $guardCmd -AcceptElytraChanges" }
             else { "Next: see the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
         $problems += "$($counts -join ' and ') in the last $windowText. Latest: $($latest.message) $next"
     }
