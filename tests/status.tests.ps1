@@ -52,6 +52,14 @@ $idle = @{ service_state = 'Stopped' }
 # Built from code points: this file is read as ANSI by Windows PowerShell 5.1 (no BOM).
 $eAcute = [string][char]0xE9
 $aTilde = [string][char]0xC3
+# The commands the guard's README documents, as status.ps1 must print them (the
+# variable is left for the user's PowerShell to expand, so the quotes are single).
+$guardCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\ElytraGuard\elytraguard.ps1"'
+$acceptCmd = "$guardCmd -AcceptElytraChanges"
+$dryRunCmd = "$guardCmd -DryRun"
+# What a failing run needs: a normal run prints nothing and a non-admin cannot write
+# the log; a dry run logs its result but waits while WARDOGS is open.
+$dryRunNext = "Next: from an admin prompt, with WARDOGS closed, run: $dryRunCmd (it stops nothing and writes its result to the log, not to the screen), then run status.ps1 again."
 
 $cases = @(
     @{
@@ -592,6 +600,160 @@ $cases = @(
         want = { @('ElytraGuard: NOT OK', "The $taskName task is disabled.", 'Scheduled task: Disabled') }
         not  = @('was not found', 'need an admin prompt', 'The guard has not run')
     }
+    # M5: every line that says what is wrong also says what to do now. Each case
+    # below lists the command or action its problem line must carry after 'Next: '.
+    # Wording that is not a command is matched too, so the line cannot drop it.
+    @{
+        name = 'next step: Elytra changed says to check, then gives the accept command'
+        log  = { @((Line 1 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = "Elytra changed: start type 'Manual' -> 'Auto'" }))) }
+        exit = 1
+        want = @('Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+        not  = @('Get-Content')
+    }
+    @{
+        name = 'next step: an unverified record of Elytra gives the accept command'
+        log  = { @((Line 1 idle ($idle + @{ footprint = 'unverified'; level = 'warn'; message = "The record of Elytra's setup has no seal from ElytraGuard; check Elytra, then run -AcceptElytraChanges" }))) }
+        exit = 1
+        want = @('Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+    }
+    @{
+        name = 'next step: another warning points to the log'
+        log  = { @((Line 1 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' }))) }
+        exit = 1
+        want = @('Next: see the details with: Get-Content -LiteralPath "', '" -Tail 5')
+        not  = @('-AcceptElytraChanges')
+    }
+    @{
+        name = 'next step: a failed log rotation says which file to release'
+        log  = { @((Line 1 idle ($idle + @{ log_rotate = 'failed: locked' }))) }
+        exit = 1
+        want = @('Next: close the program that holds ', 'elytraguard.log.1 open (a log shipper, backup tool or viewer)')
+    }
+    @{
+        # No Stop-Service advice: a grace line without uptime_min is the guard's
+        # deliberate leave-alone case, and a plain Stop-Service can hang (the guard
+        # uses -NoWait).
+        name = 'next step: lingering says where to look and does not advise Stop-Service'
+        log  = { @((Line 16 grace @{ service_state = 'Running'; game_running = $false }), (Line 11 grace @{ service_state = 'Running'; game_running = $false }),
+                   (Line 6 grace @{ service_state = 'Running'; game_running = $false }), (Line 1 grace @{ service_state = 'Running'; game_running = $false })) }
+        exit = 1
+        want = @('last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath "', '" -Tail 8 (a grace line without uptime_min is the guard''s planned leave-alone case', 'README, How it works, step 3)')
+        not  = @('Stop-Service', 'from an admin prompt')
+    }
+    @{
+        # The guard logs result 'accepted' with footprint 'accepted' when -AcceptElytraChanges
+        # recorded the setup. Warnings before it stay in the window, but accepting again does nothing.
+        name = 'next step: no accept advice once an accept is newer than the last changed warning'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = "Elytra changed: start type 'Manual' -> 'Auto'" })),
+                   (Line 20 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = "Elytra changed: start type 'Manual' -> 'Auto'" })),
+                   (Line 10 accepted ($idle + @{ footprint = 'accepted' })), (Line 1 idle ($idle + @{ footprint = 'same' }))) }
+        exit = 1
+        want = @('2 warnings in the last hour.', 'Next: an admin accepted Elytra''s setup at ', ', after the last of these warnings; they leave this list once they are more than an hour old. See the details with: Get-Content -LiteralPath "')
+        not  = @('-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: an accept newer than an unverified warning ends the accept advice too'
+        log  = { @((Line 20 idle ($idle + @{ footprint = 'unverified'; level = 'warn'; message = "The record of Elytra's setup has no seal from ElytraGuard; check Elytra, then run -AcceptElytraChanges" })),
+                   (Line 10 accepted ($idle + @{ footprint = 'recorded' })), (Line 1 idle ($idle + @{ footprint = 'same' }))) }
+        exit = 1
+        want = @('Next: an admin accepted Elytra''s setup at ')
+        not  = @('then accept it', 'admin prompt: ')
+    }
+    @{
+        # A new changed warning after the accept is a new change: accept advice again.
+        name = 'next step: a changed warning newer than the accept brings the accept advice back'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 20 accepted ($idle + @{ footprint = 'accepted' })),
+                   (Line 5 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: second' }))) }
+        exit = 1
+        want = @('Latest: Elytra changed: second Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+        not  = @('an admin accepted')
+    }
+    @{
+        # An accept that recorded nothing (Elytra not installed, no footprint on the line) clears nothing.
+        name = 'next step: an accept that recorded nothing does not end the accept advice'
+        log  = { @((Line 20 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: gone' })),
+                   (Line 10 accepted @{ service = ''; service_state = 'Stopped' }), (Line 5 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: gone' }))) }
+        exit = 1
+        want = @('Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+        not  = @('an admin accepted')
+    }
+    @{
+        # The accept text says "after the last of these warnings": untrue when any
+        # warning or error, of any kind, was logged after the accept.
+        name = 'next step: a different warning after the accept gets the generic step'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 20 accepted ($idle + @{ footprint = 'accepted' })),
+                   (Line 5 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' }))) }
+        exit = 1
+        want = @('2 warnings in the last hour.', 'Latest: WARDOGS install folder not found; using known process names only Next: see the details with: Get-Content -LiteralPath "', '" -Tail 5')
+        not  = @('an admin accepted', '-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: an error after the accept gets the generic step'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'unverified'; level = 'warn'; message = 'No seal' })),
+                   (Line 20 accepted ($idle + @{ footprint = 'recorded' })),
+                   (Line 5 idle ($idle + @{ level = 'error'; message = 'Could not stop Elytra' }))) }
+        exit = 1
+        want = @('1 error and 1 warning in the last hour.', 'Latest: Could not stop Elytra Next: see the details with: Get-Content -LiteralPath "')
+        not  = @('an admin accepted', '-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        # Accepting would clear the changed warning, but not the warning logged after it.
+        name = 'next step: a changed warning followed by a different warning gets no accept advice'
+        log  = { @((Line 20 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 5 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' }))) }
+        exit = 1
+        want = @('Latest: WARDOGS install folder not found; using known process names only Next: see the details with: Get-Content -LiteralPath "')
+        not  = @('-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: a changed warning as the latest one after a different warning gives the accept command'
+        log  = { @((Line 20 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' })),
+                   (Line 5 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: second' }))) }
+        exit = 1
+        want = @('Latest: Elytra changed: second Next: check what changed in Elytra, then accept it from an admin prompt: ' + $acceptCmd)
+    }
+    @{
+        name = 'next step: an accept newer than a changed and a different warning says it was accepted'
+        log  = { @((Line 30 idle ($idle + @{ footprint = 'changed'; level = 'warn'; message = 'Elytra changed: first' })),
+                   (Line 20 idle ($idle + @{ level = 'warn'; message = 'WARDOGS install folder not found; using known process names only' })),
+                   (Line 10 accepted ($idle + @{ footprint = 'accepted' }))) }
+        exit = 1
+        want = @('Next: an admin accepted Elytra''s setup at ', ', after the last of these warnings;')
+        not  = @('-AcceptElytraChanges', 'then accept it')
+    }
+    @{
+        name = 'next step: a silent guard says how to check the task'
+        log  = { @((Line 180 idle $idle)) }
+        exit = 1
+        want = { @("Next: check with Get-ScheduledTask -TaskName $taskName from an admin prompt; Enable-ScheduledTask -TaskName $taskName if it shows Disabled, install.ps1 again if it does not exist.") }
+    }
+    @{
+        name = 'next step: a missing log says how to install'
+        log  = $null
+        exit = 1
+        want = @('Is ElytraGuard installed? Next: install it from an admin prompt: powershell -ExecutionPolicy Bypass -File .\install.ps1')
+    }
+    @{
+        name = 'next step: an empty log that never ran says how to start the task'
+        log  = { @() }
+        exit = 1
+        want = { @("The log is empty; the guard has not run yet. Next: from an admin prompt run Start-ScheduledTask -TaskName $taskName") }
+    }
+    @{
+        name = 'next step: a log that cannot be read says to release it'
+        log  = { @((Line 1 idle $idle)) }
+        hold = 'log'
+        exit = 1
+        want = @('could not be read:', 'Next: close the program that holds it open, or run this from an admin prompt.')
+    }
+    @{
+        name = 'next step: a log with nothing readable says how to look and what to rename'
+        log  = { @('not json at all', '{"truncated": ') }
+        exit = 1
+        want = @('Next: open it with notepad "', 'if it is not the guard''s log, rename it from an admin prompt and the guard starts a new one.')
+    }
 )
 
 $hosts = @('powershell.exe', 'pwsh.exe') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }
@@ -822,6 +984,46 @@ $taskCases = @(
         result = 267011; lastRun = $never; logAge = 40
         want = @('The guard has not run for 40 minutes. Is the ElytraGuard task disabled or missing?')
         not  = @('may be hung', 'Event Viewer')
+    }
+    # M5: the next step each task-related problem line carries (the task is
+    # named ElytraGuard here: the harness runs status.ps1 with its default).
+    @{
+        name = 'next step: a disabled task says how to enable it'
+        result = 0; lastRun = $twoDaysAgo.ToString('s'); taskState = 'disabled'
+        want = @('The ElytraGuard task is disabled. Next: enable it from an admin prompt with: Enable-ScheduledTask -TaskName ElytraGuard')
+    }
+    @{
+        name = 'next step: a task that ran with no log says to run a dry run from an admin prompt'
+        result = 0; lastRun = $twoDaysAgo.ToString('s'); noLog = $true
+        want = @('See Event Viewer > Application, source ElytraGuard. ' + $dryRunNext)
+        not  = @('to see the error')
+    }
+    @{
+        name = 'next step: a task that ran with an empty log says to run a dry run from an admin prompt'
+        result = 0; lastRun = $twoDaysAgo.ToString('s'); emptyLog = $true
+        want = @('Did the guard fail before it wrote a line? ' + $dryRunNext)
+        not  = @('to see the error')
+    }
+    @{
+        name = 'next step: a hung task says how to stop the run'
+        result = 267009; lastRunAgo = 100; logAge = 120
+        want = @('Next: stop the stuck run from an admin prompt with: Stop-ScheduledTask -TaskName ElytraGuard; the next check starts a new one.')
+    }
+    @{
+        name = 'next step: a run that wrote no log line says to run a dry run from an admin prompt'
+        result = 1; lastRunAgo = 10; logAge = 40
+        want = @('source ElytraGuard. ' + $dryRunNext)
+        not  = @('to see the error')
+    }
+    @{
+        name = 'next step: a Ready task that has not started says how to start it'
+        result = 0; lastRunAgo = 60; logAge = 40
+        want = @('Next: start it from an admin prompt with: Start-ScheduledTask -TaskName ElytraGuard')
+    }
+    @{
+        name = 'next step: a task that is running now says when to look again'
+        result = 267009; lastRunAgo = 3; logAge = 40
+        want = @('is running now. Next: run status.ps1 again in a few minutes.')
     }
 )
 foreach ($exe in $hosts) {

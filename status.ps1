@@ -12,6 +12,15 @@ param(
     [string]$TaskName = 'ElytraGuard'
 )
 
+# The guard as the README runs it by hand. Single-quoted on purpose: the user's
+# own PowerShell expands $env:ProgramFiles when they paste it.
+$guardCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\ElytraGuard\elytraguard.ps1"'
+
+# A failing run prints nothing on screen, and without admin rights it cannot write
+# the log. A dry run stops nothing and logs its result (an error line too), but it
+# waits while WARDOGS is open. So: an admin prompt, WARDOGS closed, then look again.
+$dryRunNext = "Next: from an admin prompt, with WARDOGS closed, run: $guardCmd -DryRun (it stops nothing and writes its result to the log, not to the screen), then run status.ps1 again."
+
 # What a logged result means, for one run or a stretch of identical runs.
 function Get-Description($entry) {
     $text = switch ($entry.result) {
@@ -69,7 +78,7 @@ function Format-Count([int]$n, [string]$word) {
 function Read-LogLines([string]$Path, [int]$Tail) {
     try { $raw = @(Get-Content -LiteralPath $Path -Tail $Tail -Encoding UTF8 -ErrorAction Stop) }
     catch {
-        $script:unreadable += "The log at $Path could not be read: $($_.Exception.Message)"
+        $script:unreadable += "The log at $Path could not be read: $($_.Exception.Message) Next: close the program that holds it open, or run this from an admin prompt."
         return @()
     }
     # A full tail means the file may hold more: the count is then not its size.
@@ -113,7 +122,7 @@ try {
         2147750687 { ', a run was skipped because the previous run was still going' }
         default { if ($ran) { ", exited with code $result" } else { ", last run exited with code $result" } }
     }
-    if ($task.State -eq 'Disabled') { $problems += "The $TaskName task is disabled." }
+    if ($task.State -eq 'Disabled') { $problems += "The $TaskName task is disabled. Next: enable it from an admin prompt with: Enable-ScheduledTask -TaskName $TaskName" }
 }
 catch {
     # Tell "no such task" from "not allowed to read it" by the error's category
@@ -139,9 +148,9 @@ catch {
 
 if (-not (Test-Path -LiteralPath $LogPath)) {
     # A task that has run, or runs now, did not fail to be installed: say so.
-    $problems += if ($running) { "No log at $LogPath yet: the task is running now and has not written one. Check again shortly." }
-        elseif ($ran) { "The task has run, but there is no log at $LogPath. See Event Viewer > Application, source ElytraGuard." }
-        else { "No log at $LogPath. Is ElytraGuard installed?" }
+    $problems += if ($running) { "No log at $LogPath yet: the task is running now and has not written one. Check again shortly. Next: run status.ps1 again in a minute." }
+        elseif ($ran) { "The task has run, but there is no log at $LogPath. See Event Viewer > Application, source ElytraGuard. $dryRunNext" }
+        else { "No log at $LogPath. Is ElytraGuard installed? Next: install it from an admin prompt: powershell -ExecutionPolicy Bypass -File .\install.ps1 (in the folder you extracted the zip to)." }
 }
 else {
     $unreadable = @()
@@ -158,22 +167,23 @@ else {
     # An unreadable log is a problem, never an empty one.
     $problems += $unreadable
     $older = if ($rawFiles.Count -gt 1 -and $rawFiles[1].Count) { $rawFiles[1] }
+    $lookAt = " Next: open it with notepad `"$LogPath`" to see why; if it is not the guard's log, rename it from an admin prompt and the guard starts a new one."
     if (-not $lines -and -not $unreadable -and $rawFiles -and ($rawFiles[0].Count -or $older)) {
         # Each file gets its own count: the lines of <log>.1 are not the log's.
         # Only the tail was read: say so, rather than give its size as the file's.
         $main = $rawFiles[0]
         $problems += if ($older) {
                 $head = "The log at $LogPath has $(Format-Count $main.Count 'line')"
-                if ($older.Capped) { "$head and none of the last $(Format-Count $older.Count 'line') of $($older.Path) are readable as guard entries." }
-                else { "$head and $($older.Path) has $(Format-Count $older.Count 'line'), none readable as guard entries." }
+                if ($older.Capped) { "$head and none of the last $(Format-Count $older.Count 'line') of $($older.Path) are readable as guard entries.$lookAt" }
+                else { "$head and $($older.Path) has $(Format-Count $older.Count 'line'), none readable as guard entries.$lookAt" }
             }
-            elseif ($main.Capped) { "None of the last $(Format-Count $main.Count 'line') of the log at $LogPath are readable as guard entries." }
-            else { "The log at $LogPath has $(Format-Count $main.Count 'line'), none readable as guard entries." }
+            elseif ($main.Capped) { "None of the last $(Format-Count $main.Count 'line') of the log at $LogPath are readable as guard entries.$lookAt" }
+            else { "The log at $LogPath has $(Format-Count $main.Count 'line'), none readable as guard entries.$lookAt" }
     }
     elseif (-not $lines -and -not $unreadable) {
-        $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet.' }
-            elseif ($ran) { 'The log is empty, although the task has run. Did the guard fail before it wrote a line? Run it by hand to see the error.' }
-            else { 'The log is empty; the guard has not run yet.' }
+        $problems += if ($running) { 'The log is empty; the task is running now and has not written to it yet. Next: run status.ps1 again in a minute.' }
+            elseif ($ran) { "The log is empty, although the task has run. Did the guard fail before it wrote a line? $dryRunNext" }
+            else { "The log is empty; the guard has not run yet. Next: from an admin prompt run Start-ScheduledTask -TaskName $TaskName (install.ps1 if there is no such task)." }
     }
 }
 
@@ -210,21 +220,22 @@ if ($last) {
         $silent = "The guard has not logged for $([math]::Round($age)) minutes."
         $problems += if ($ran -and $running -and ((Get-Date) - $lastRun).TotalMinutes -gt $silentLimit) {
                 # A line newer than the start came from this run: it logged, then went quiet.
-                if ($last.when -gt $lastRun) { "$silent The task has been running since $(Format-When $lastRun), last logged $(Format-When $last.when), and may be hung." }
-                else { "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung." }
+                $unstick = "Next: stop the stuck run from an admin prompt with: Stop-ScheduledTask -TaskName $TaskName; the next check starts a new one."
+                if ($last.when -gt $lastRun) { "$silent The task has been running since $(Format-When $lastRun), last logged $(Format-When $last.when), and may be hung. $unstick" }
+                else { "$silent The task has been running since $(Format-When $lastRun) without logging and may be hung. $unstick" }
             }
             elseif ($ran -and -not $running -and $lastRun -gt $last.when) {
-                "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard."
+                "$silent The task ran at $(Format-When $lastRun) but wrote no log line. See Event Viewer > Application, source ElytraGuard. $dryRunNext"
             }
             elseif ($ran -and $running) {
                 # Started within the silent limit: the earlier runs were the silent ones.
-                "$silent The task started $(Format-When $lastRun) and is running now."
+                "$silent The task started $(Format-When $lastRun) and is running now. Next: run status.ps1 again in a few minutes."
             }
             elseif ($ran -and $taskState -and $taskState -ne 'Disabled') {
                 # The task was read and is enabled: the task line says so, so do not ask.
-                "The guard has not run for $([math]::Round($age)) minutes. The task is $taskState but has not started since $(Format-When $lastRun)."
+                "The guard has not run for $([math]::Round($age)) minutes. The task is $taskState but has not started since $(Format-When $lastRun). Next: start it from an admin prompt with: Start-ScheduledTask -TaskName $TaskName"
             }
-            else { "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing?" }
+            else { "The guard has not run for $([math]::Round($age)) minutes. Is the ElytraGuard task disabled or missing? Next: check with Get-ScheduledTask -TaskName $TaskName from an admin prompt; Enable-ScheduledTask -TaskName $TaskName if it shows Disabled, install.ps1 again if it does not exist." }
     }
 
     # Look back at least an hour, and at least as far as the silent limit: a
@@ -241,7 +252,21 @@ if ($last) {
         if ($errors) { $counts += Format-Count $errors.Count 'error' }
         if ($warns) { $counts += Format-Count $warns.Count 'warning' }
         $latest = @($recent | Where-Object { $_.level -in 'warn', 'error' })[-1]
-        $problems += "$($counts -join ' and ') in the last $windowText. Latest: $($latest.message)"
+        # 'Elytra changed' and an unverified record are cleared by accepting them;
+        # the guard repeats them on every run until then. Any other warning or
+        # error is explained in the log line.
+        $acceptable = @($recent | Where-Object { $_.level -in 'warn', 'error' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'changed', 'unverified' })
+        # An accept that recorded the setup (the guard logs result 'accepted' with
+        # footprint 'accepted', or 'recorded' when no record was left) ends it, but
+        # only when it is newer than the newest warning or error of any kind: a
+        # later one, even an unrelated one, is not covered by the accept.
+        $acceptedAfter = @($recent | Where-Object { $_.result -eq 'accepted' -and $_.PSObject.Properties['footprint'] -and $_.footprint -in 'accepted', 'recorded' -and $_.when -gt $latest.when })
+        $latestAcceptable = [bool]($latest.PSObject.Properties['footprint'] -and $latest.footprint -in 'changed', 'unverified')
+        $leaves = if ($window -eq 60) { 'an hour' } else { "$window minutes" }
+        $next = if ($acceptable -and $acceptedAfter) { "Next: an admin accepted Elytra's setup at $(Format-When $acceptedAfter[-1].when), after the last of these warnings; they leave this list once they are more than $leaves old. See the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
+            elseif ($latestAcceptable) { "Next: check what changed in Elytra, then accept it from an admin prompt: $guardCmd -AcceptElytraChanges" }
+            else { "Next: see the details with: Get-Content -LiteralPath `"$LogPath`" -Tail 5" }
+        $problems += "$($counts -join ' and ') in the last $windowText. Latest: $($latest.message) $next"
     }
 
     # A failed rotation is logged at level info (a warning every run would fill
@@ -253,7 +278,7 @@ if ($last) {
         $reason = ("$($rotate.Value)" -replace '^failed:?\s*', '' -replace '\s+', ' ').Trim()
         if ($reason.Length -gt 120) { $reason = $reason.Substring(0, 117) + '...' }
         if (-not $reason) { $reason = 'no reason given' }
-        $problems += "The log could not be rotated ($reason); it will keep growing until the file is released."
+        $problems += "The log could not be rotated ($reason); it will keep growing until the file is released. Next: close the program that holds $LogPath or $LogPath.1 open (a log shipper, backup tool or viewer); the guard tries again at the next check."
     }
 
     # A grace line with uptime_min is the planned wait (uptime under GraceMinutes;
@@ -263,7 +288,9 @@ if ($last) {
             $_.service_state -eq 'Running' -and $_.game_running -eq $false -and
             -not ($_.result -eq 'grace' -and $_.PSObject.Properties['uptime_min'])
         })
-    if ($lingering.Count -ge 4) { $problems += 'Elytra has kept running without WARDOGS for the last 4 checks.' }
+    if ($lingering.Count -ge 4) {
+        $problems += "Elytra has kept running without WARDOGS for the last 4 checks. Next: see why the guard left it with: Get-Content -LiteralPath `"$LogPath`" -Tail 8 (a grace line without uptime_min is the guard's planned leave-alone case when it cannot read when Elytra started: README, How it works, step 3)"
+    }
 }
 
 # Elytra's state right now; fall back to the last run if the service can't be queried.
