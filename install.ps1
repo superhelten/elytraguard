@@ -91,6 +91,7 @@ Assert-LogDirSafe
 # a reinstall would leave the old code running, and the copy would write over a
 # file in use. Stop the run first (as uninstall.ps1 does); if it will not stop,
 # warn and go on, as the install is still worth finishing.
+$stuck = $false
 try {
     $old = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($old -and $old.State -eq 'Running') {
@@ -101,11 +102,14 @@ try {
         }
         if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running') {
             Write-Warning 'The ElytraGuard task did not stop within 30 seconds; installing anyway.'
+            $stuck = $true
         }
     }
 }
 catch {
     Write-Warning "Could not stop the ElytraGuard task ($($_.Exception.Message)); installing anyway."
+    # The stop may have failed because the run had just ended: look again.
+    try { $stuck = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq 'Running' } catch { }
 }
 
 # The task runs as SYSTEM, so the script must not be writable by normal users.
@@ -196,8 +200,12 @@ $runState = switch ($taskResult) {
     267011 { 'not started yet' }
     default { "exited with code $taskResult" }
 }
+# The old run was left running, so IgnoreNew made the start above a no-op: the
+# result and the log are the old run's, and no first run was started.
+if ($stuck) { $runState = 'not started (the previous run is still running and did not stop)' }
 Write-Host "ElytraGuard installed. First run: $runState"
-if ($last -ne $before) { Write-Host "First run logged: $last" }
+if ($stuck) { Write-Host 'The previous run is still going and no new first run was started; the new version is used from the next run after it ends.' }
+elseif ($last -ne $before) { Write-Host "First run logged: $last" }
 else {
     # A run that has ended will not log later; one that is going or has not started may.
     $noLog = switch ($taskResult) {
