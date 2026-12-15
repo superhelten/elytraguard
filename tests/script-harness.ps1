@@ -72,8 +72,12 @@ function Stop-ScheduledTask {
     # an error that -ErrorAction Stop throws and SilentlyContinue swallows.
     [CmdletBinding()] param([string]$TaskName)
     Add-Call 'Stop-ScheduledTask' @('-TaskName', $TaskName)
-    # stopError: the scenario's text for a stop that fails.
-    if ($global:EGT.PSObject.Properties['stopError']) { Write-Error $global:EGT.stopError; return }
+    # stopError: the scenario's text for a stop that fails. stopEnds (optional): the
+    # run ended anyway, as when it finished just as the stop was asked for.
+    if ($global:EGT.PSObject.Properties['stopError']) {
+        if ($global:EGT.PSObject.Properties['stopEnds']) { $global:stopped = $true; $global:polls = 2 }  # the next look finds it Ready
+        Write-Error $global:EGT.stopError; return
+    }
     $global:stopped = $true
 }
 function Unregister-ScheduledTask {
