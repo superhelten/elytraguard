@@ -302,7 +302,7 @@ Skip this unless you already collect logs with Grafana Loki. The lines below
 are not PowerShell commands: they are LogQL queries to paste into Grafana
 alert rules, with the log shipped to Loki under the label
 `job="elytraguard"`. The log is JSON lines, so any log shipper can pick it
-up. Together the three rules cover the ways the guard can fail silently:
+up. Together the three rules cover most of the ways the guard can fail silently:
 
 ```logql
 # Guard not running (task disabled/deleted): alert when this is < 1, and on "no data"
@@ -322,6 +322,17 @@ uses, or the rule will fire falsely between runs.
 The second rule needs 4 runs inside its `[20m]` window, so with a longer interval
 make that window at least 4 times the interval (120m for 30 minutes), or it can
 never fire.
+
+The second rule also counts the planned `grace` lines, written while Elytra has
+been up for less than `-GraceMinutes`. That is up to `-GraceMinutes` divided by
+`-IntervalMinutes` lines per start, rounded up, plus one more when the start is
+a boot (the task also runs at startup, on its own clock): 2 with the defaults,
+3 at boot. If `-GraceMinutes` is more than 2 times `-IntervalMinutes`, a normal
+boot can fire the rule: raise the threshold above that count and widen the
+`[20m]` window to match. `status.ps1` leaves these lines out.
+
+A failed log rotation is logged at level `info`, in the `log_rotate` field, so
+none of these rules catch it. `status.ps1` reports it.
 
 ## Development
 
