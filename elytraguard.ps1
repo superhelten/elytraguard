@@ -602,7 +602,19 @@ function Update-Footprint {
         $Entry.footprint = if ($old) { 'accepted' } else { 'recorded' }
         return
     }
+    # No program files at all, though the record has some: the folder is missing
+    # or empty, as while Steam verifies Elytra's files after the folder was
+    # deleted. Keep the recorded list rather than save an empty one: the files
+    # that come back would all look new, with no known certificate left. The
+    # service itself and everything else is still compared, and the missing
+    # folder is noted on every run. (Not for a service in the Windows folder,
+    # which is never listed; accepting records what is there.)
+    $folderMissing = -not (Get-Field $new 'dir_in_windows') -and @(Get-List $new 'files').Count -eq 0 -and @(Get-List $old 'files').Count -gt 0
+    if ($folderMissing) { $new.files = @(Get-List $old 'files') }
     $changes = @(Compare-ElytraFootprint $old $new)
+    if ($folderMissing) {
+        Add-Message $Entry "Elytra's folder is missing or has no program files (a repair in progress, or removed); its recorded file list is kept"
+    }
     $warn = @($changes | Where-Object { $_.severity -eq 'warn' } | ForEach-Object { $_.text })
     if ($warn) {
         $Entry.footprint = 'changed'

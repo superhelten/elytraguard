@@ -311,6 +311,96 @@ if ($why) {
 }
 else { Write-Host "pass [$exe] a read error under Content\ is not a footprint error" -ForegroundColor Green }
 
+# Steam repair: the Elytra folder is deleted and its files are verified again
+# while the service stays registered. While the folder is missing (or holds no
+# program files) the recorded file list must be kept, not replaced by an empty
+# one: otherwise every file that comes back is "added" and, with no known
+# certificate left, a warning. The missing folder stays visible as an info
+# message on every run; it is not a warning and not a change of the baseline.
+$work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-repair-$PID"
+$elytraDir = Join-Path $work 'Elytra'
+$BaselinePath = Join-Path $work 'elytra-baseline.json'
+$StateKey = "HKCU:\Software\ElytraGuardTests\repair-$PID"
+$script:repairSvc = [pscustomobject]@{
+    Name = 'ElytraGuardTestNoSuchService'; PathName = "`"$(Join-Path $elytraDir 'service.exe')`""
+    StartMode = 'Manual'; StartName = 'LocalSystem'; ServiceType = 'Own Process'; State = 'Stopped'
+}
+function Write-RepairFiles([string]$serviceText) {
+    New-Item -ItemType Directory -Force $elytraDir | Out-Null
+    Set-Content (Join-Path $elytraDir 'service.exe') $serviceText
+    Set-Content (Join-Path $elytraDir 'helper.dll') 'not really a library'
+}
+$realGetSigner = (Get-Item function:Get-Signer).ScriptBlock
+New-Item function:Get-Signer -Value {
+    param([string]$Path)
+    [pscustomobject]@{ signer = 'Vaiiya Corporate Limited'; thumbprint = 'T1'; chain = 'T1>ROOT' }
+} -Force | Out-Null
+$why = @()
+try {
+    Write-RepairFiles 'version one'
+    $e = @{ level = 'info' }
+    Update-Footprint $e $script:repairSvc
+    if ($e['footprint'] -ne 'recorded') { $why += "first record: footprint '$($e['footprint'])'" }
+    $before = (Get-FileHash $BaselinePath -Algorithm SHA256).Hash
+    $sealBefore = Get-Seal
+
+    # (a) The folder is gone, the service is still there; the guard runs more than once.
+    Remove-Item $elytraDir -Recurse -Force
+    foreach ($run in 1, 2) {
+        $e = @{ level = 'info' }
+        Update-Footprint $e $script:repairSvc
+        if ($e['footprint'] -ne 'same' -or $e.level -ne 'info') { $why += "folder missing, run ${run}: footprint '$($e['footprint'])', level '$($e.level)', $($e['message'])" }
+        if ("$($e['message'])" -notlike '*folder is missing*') { $why += "folder missing, run ${run}: the missing folder is not said: '$($e['message'])'" }
+        if ((Get-FileHash $BaselinePath -Algorithm SHA256).Hash -ne $before -or (Get-Seal) -ne $sealBefore) { $why += "folder missing, run ${run}: the baseline or its seal was replaced" }
+    }
+    if (@((Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json).files).Count -ne 2) { $why += 'folder missing: the file list in the baseline is not the two recorded files' }
+
+    # An empty folder is the same as a missing one (Steam creates it before it fills it).
+    New-Item -ItemType Directory -Force $elytraDir | Out-Null
+    $e = @{ level = 'info' }
+    Update-Footprint $e $script:repairSvc
+    if ($e['footprint'] -ne 'same' -or $e.level -ne 'info' -or (Get-FileHash $BaselinePath -Algorithm SHA256).Hash -ne $before) { $why += "empty folder: footprint '$($e['footprint'])', level '$($e.level)', $($e['message'])" }
+
+    # (b) The same files come back.
+    Write-RepairFiles 'version one'
+    $e = @{ level = 'info' }
+    Update-Footprint $e $script:repairSvc
+    if ($e['footprint'] -ne 'same' -or $e.level -ne 'info' -or $e.ContainsKey('message')) { $why += "same files back: footprint '$($e['footprint'])', level '$($e.level)', $($e['message'])" }
+    if ((Get-FileHash $BaselinePath -Algorithm SHA256).Hash -ne $before) { $why += 'same files back: the baseline changed' }
+
+    # (c) A new version comes back, signed by a certificate the baseline knows: an update.
+    Remove-Item $elytraDir -Recurse -Force
+    $e = @{ level = 'info' }
+    Update-Footprint $e $script:repairSvc
+    Write-RepairFiles 'version two'
+    $e = @{ level = 'info' }
+    Update-Footprint $e $script:repairSvc
+    if ($e['footprint'] -ne 'updated' -or $e.level -ne 'info' -or "$($e['message'])" -notlike 'Elytra updated: service.exe changed*') {
+        $why += "new version back: footprint '$($e['footprint'])', level '$($e.level)', $($e['message'])"
+    }
+
+    # A changed service is still caught while the folder is missing.
+    Remove-Item $elytraDir -Recurse -Force
+    $changedSvc = $script:repairSvc.PSObject.Copy()
+    $changedSvc.StartMode = 'Auto'
+    $e = @{ level = 'info' }
+    Update-Footprint $e $changedSvc
+    if ($e['footprint'] -ne 'changed' -or $e.level -ne 'warn' -or "$($e['message'])" -notlike "*start type 'Manual' -> 'Auto'*") {
+        $why += "folder missing, service changed: footprint '$($e['footprint'])', level '$($e.level)', $($e['message'])"
+    }
+}
+finally {
+    New-Item function:Get-Signer -Value $realGetSigner -Force | Out-Null
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $StateKey -Recurse -ErrorAction SilentlyContinue
+}
+if ($why) {
+    $failed++
+    Write-Host "FAIL [$exe] Steam repair of Elytra's folder is no false alarm" -ForegroundColor Red
+    $why | ForEach-Object { Write-Host "     $_" }
+}
+else { Write-Host "pass [$exe] Steam repair of Elytra's folder is no false alarm" -ForegroundColor Green }
+
 # Elytra's service gone but its folder left behind: a warning, which
 # accepting clears by forgetting the old setup.
 $work = Join-Path ([IO.Path]::GetTempPath()) "elytraguard-footprint-gone-$PID"
@@ -1045,6 +1135,16 @@ foreach ($bad in @(@{ IntervalMinutes = 0 }, @{ IntervalMinutes = 61 }, @{ Grace
     }
 }
 
+# The old run is still going: the report says no first run was started and does not
+# call it a first run that is going, nor show a log line as the first run's.
+function Test-HeldReport($r, $why) {
+    $head = 'ElytraGuard installed. First run: not started (the previous run is still running and did not stop)'
+    $tail = 'The previous run is still going and no new first run was started; the new version is used from the next run after it ends.'
+    foreach ($line in @($head, $tail)) { if ($r.lines -notcontains $line) { $why.Add("missing '$line'; got: $($r.lines -join ' | ')") } }
+    if (Test-AnyContains $r.lines 'First run: still running') { $why.Add('said the first run is still running') }
+    if (Test-AnyContains $r.lines 'First run logged') { $why.Add('showed a log line as the first run') }
+    if (Test-AnyContains $r.lines 'without writing to the log') { $why.Add('blamed the first run for not logging') }
+}
 # A guard that is running (it waits for the game, up to a day) must be stopped
 # before the files are copied and the task is registered again, or the new
 # install changes nothing: -MultipleInstances IgnoreNew makes a start a no-op.
@@ -1054,14 +1154,19 @@ $reinstall = @(
     @{ name = 'a running task is stopped before the copy and the registration'; task = 'running'; stop = $true }
     @{ name = 'an idle task is not stopped'; task = 'ready'; stop = $false }
     @{ name = 'no task, nothing to stop'; task = 'absent'; stop = $false }
-    @{ name = 'a task that will not stop: warns after 30 seconds and goes on'; task = 'stuck'; stop = $true; warn = $stopStuck }
-    @{ name = 'a stop that fails: warns and goes on'; task = 'running'; stop = $true; warn = $stopFailed; stopError = 'access denied' }
+    # The old run still goes, so Start-ScheduledTask (IgnoreNew) starts nothing: the
+    # report must say so, not that a first run is going (its result is 267009).
+    @{ name = 'a task that will not stop: warns after 30 seconds and goes on'; task = 'stuck'; stop = $true; warn = $stopStuck; held = $true }
+    @{ name = 'a stop that fails and the run still goes: warns and goes on'; task = 'running'; stop = $true; warn = $stopFailed; stopError = 'access denied'; held = $true }
+    @{ name = 'a stop that fails but the run had ended: reports a normal first run'; task = 'running'; stop = $true; warn = $stopFailed; stopError = 'access denied'; stopEnds = $true }
 )
 foreach ($c in $reinstall) {
     Test-InstallCase "install: $($c.name)" $true {
         param($dir, $why)
         $scenario = @{ task = $c.task }
         if ($c['stopError']) { $scenario['stopError'] = $c['stopError'] }
+        if ($c['stopEnds']) { $scenario['stopEnds'] = $true }
+        if ($c['held']) { $scenario['taskResult'] = 267009 }
         $r = Invoke-Harness $dir 'install.ps1' @{} $scenario
         if ($r.error) { $why.Add("error: $($r.error)") }
         $names = @($r.calls | ForEach-Object { $_.Split(' ')[0] })
@@ -1078,7 +1183,9 @@ foreach ($c in $reinstall) {
         }
         elseif ($stopAt -ge 0) { $why.Add("it stopped a task that was not running: $($names -join ', ')") }
         # The install goes on whatever the stop did: the files and the report.
-        if ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
+        if ($c['held']) { Test-HeldReport $r $why }
+        elseif ($r.lines -notcontains 'ElytraGuard installed. First run: finished') { $why.Add("report: $($r.lines -join ' | ')") }
+        elseif (Test-AnyContains $r.lines 'previous run') { $why.Add("blamed a previous run: $($r.lines -join ' | ')") }
         if (-not (Test-Path "$dir\pf\ElytraGuard\elytraguard.ps1")) { $why.Add('elytraguard.ps1 not copied') }
         if ($c['warn']) { if ($r.lines -notcontains $c['warn']) { $why.Add("no warning '$($c['warn'])': $($r.lines -join ' | ')") } }
         elseif (Test-AnyContains $r.lines 'WARNING') { $why.Add("unexpected warning: $($r.lines -join ' | ')") }
@@ -1119,14 +1226,22 @@ $firstRun = @(
     @{ name = 'logs over an old line'; result = 0; log = 'NEWLINE'; old = 'OLDLINE'
         want = @('ElytraGuard installed. First run: finished', 'First run logged: NEWLINE') }
     @{ name = 'does not log over an old line'; result = 0; log = ''; old = 'OLDLINE'; want = @($noLogFinished) }
+    # The task could not be stopped: Windows reports the old run (267009), and the old
+    # run may even log in the 60 seconds, neither of which is the first run.
+    @{ name = 'previous run would not stop'; task = 'stuck'; result = 267009; log = '{"result":"ok"}'; held = $true }
+    @{ name = 'previous run would not stop, nothing logs'; task = 'stuck'; result = 267009; log = ''; held = $true }
 )
 foreach ($c in $firstRun) {
     Test-InstallCase "install: first run $($c.name)" $true {
         param($dir, $why)
         if ($c['old']) { New-Item -ItemType Directory -Force "$dir\pd\ElytraGuard" | Out-Null; Set-Content "$dir\pd\ElytraGuard\elytraguard.log" $c['old'] }
-        $r = Invoke-Harness $dir 'install.ps1' @{} @{ taskResult = $c.result; logLine = $c.log }
+        $scenario = @{ taskResult = $c.result; logLine = $c.log }
+        if ($c['task']) { $scenario['task'] = $c['task'] }
+        $r = Invoke-Harness $dir 'install.ps1' @{} $scenario
         if ($r.error) { $why.Add("error: $($r.error)") }
-        foreach ($line in $c.want) { if ($r.lines -notcontains $line) { $why.Add("missing '$line'; got: $($r.lines -join ' | ')") } }
+        if ($c['held']) { Test-HeldReport $r $why }
+        elseif (Test-AnyContains $r.lines 'previous run') { $why.Add("blamed a previous run: $($r.lines -join ' | ')") }
+        foreach ($line in @($c['want'] | Where-Object { $_ })) { if ($r.lines -notcontains $line) { $why.Add("missing '$line'; got: $($r.lines -join ' | ')") } }
         if (-not $c.log -and (Test-AnyContains $r.lines 'First run logged')) { $why.Add('reported an old line as the first run') }
         if (Test-AnyContains $r.lines 'code -') { $why.Add('printed a negative exit code') }
     }
